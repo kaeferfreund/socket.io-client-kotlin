@@ -552,6 +552,20 @@ class CrossOriginRedirectTest {
         assertTrue(c.port !in connected)
     }
 
+    // OkHttp accepts the certificate of "host" for "host." but looks up pins for the literal name.
+    @Test
+    fun withPinsARedirectToTheHostWithATrailingDotIsRefused() {
+        val a = server(https = true)
+        val b = server(https = true)
+        val pin = CertificatePinner.pin(leaf.certificate)
+        for (policy in listOf(TlsPolicy.pinned("node1.example.test", pin), TlsPolicy.pinned("*.example.test", pin))) {
+            val clients = clients(policy)
+            a.enqueue(redirect(302, b.at("node1.example.test.")))
+            assertTrue(execute(clients, get(a.at("node1.example.test"))).exceptionOrNull() is ProtocolException)
+            assertFalse(b.port in connected)
+        }
+    }
+
     // Pins elsewhere in a shared client do not restrict a server they do not cover.
     @Test
     fun pinsForOtherHostsDoNotRestrictAnUnpinnedServer() {

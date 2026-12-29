@@ -20,14 +20,17 @@ import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.Buffer
+import okio.BufferedSink
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.io.IOException
@@ -133,7 +136,9 @@ public class OkHttpEngineClients(
                     clientCertificate = hasClientCertificate(this.client),
                     pinner = this.client.certificatePinner,
                 ),
-            ).build()
+            ).addNetworkInterceptor { chain ->
+                chain.proceed(chain.request()).also { (chain.request().body as? PacketBody)?.answered = true }
+            }.build()
 
     /** Both halves as [EngineClients], with OkHttp's public suffix list for the cookie jar. */
     public val clients: EngineClients get() = EngineClients(this, this, this)
@@ -163,7 +168,7 @@ public class OkHttpEngineClients(
                 val builder = Request.Builder().url(url).tag(PollingRequest::class.java, PollingRequest(request.redirectCookies))
                 for ((name, value) in request.headers) addHeader(builder, name, value)
                 if (request.method == "POST") {
-                    builder.post((request.body ?: "").toRequestBody(TEXT_PLAIN))
+                    builder.post(PacketBody((request.body ?: "").toRequestBody(TEXT_PLAIN)))
                 } else {
                     builder.get()
                 }
@@ -353,6 +358,28 @@ public class OkHttpEngineClients(
         secrets: List<String>,
     ): String = secrets.filter { it.isNotEmpty() }.fold(text) { result, secret -> result.replace(secret, REDACTED) }
 
+    /**
+     * The packets of one POST. A request whose pooled connection breaks may have reached the
+     * server, and OkHttp would silently send it again: the server would then handle the same
+     * events twice. It may only do so after an answer (a 401 with an `Authenticator`, a redirect).
+     */
+    private class PacketBody(
+        private val content: RequestBody,
+    ) : RequestBody() {
+        @Volatile var answered = false
+
+        override fun contentType(): MediaType? = content.contentType()
+
+        override fun contentLength(): Long = content.contentLength()
+
+        override fun isOneShot(): Boolean = !answered
+
+        override fun writeTo(sink: BufferedSink) {
+            answered = false
+            content.writeTo(sink)
+        }
+    }
+
     /** Marks a polling request; [cookies] rebuild its `Cookie` header on redirects. */
     private class PollingRequest(
         val cookies: EngineRedirectCookies?,
@@ -468,8 +495,9 @@ public class OkHttpEngineClients(
             }
             // From a pinned host, a host without a pin would silently lose pinning.
             val from = request.url
+            // Compared as OkHttp's pinner does: "host." is not covered by the pins of "host".
             val losesPins = pinner.findMatchingPins(from.host).isNotEmpty() && pinner.findMatchingPins(target.host).isEmpty()
-            if (target.canonicalHost() != from.canonicalHost() && losesPins) {
+            if (losesPins) {
                 return ProtocolException("redirect from a pinned host to a host without certificate pins refused: ${target.redact()}")
             }
             return null
