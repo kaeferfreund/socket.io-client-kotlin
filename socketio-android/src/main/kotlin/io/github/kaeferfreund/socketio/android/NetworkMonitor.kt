@@ -90,7 +90,19 @@ internal class NetworkMonitor(
                         )
                 }
             }
-        connectivity.registerDefaultNetworkCallback(callback)
+        try {
+            connectivity.registerDefaultNetworkCallback(callback)
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: RuntimeException,
+        ) {
+            // Android 11 sometimes throws a SecurityException here although the permission is granted,
+            // and an app may have used up its callbacks. The client works without the monitor.
+            logger.log(LogLevel.WARN, "network", "cannot watch the network; connection losses are found by timeouts only", e)
+            networkStatusByManager.remove(manager)
+            binding.network = null
+            manager.setNetworkAvailable(true)
+            return Cancellable.NONE
+        }
         return Cancellable {
             try {
                 connectivity.unregisterNetworkCallback(callback)

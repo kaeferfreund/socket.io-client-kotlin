@@ -33,6 +33,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowConnectivityManager
 import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.shadows.ShadowSystemClock
@@ -403,5 +407,79 @@ class AndroidIntegrationTest {
         } finally {
             manager.close()
         }
+    }
+
+    @Test
+    fun cancellingOffTheMainThreadStopsThePolicyAtOnce() =
+        guarded {
+            val lifecycle = TestLifecycleOwner(Lifecycle.State.RESUMED)
+            for (policy in listOf(BackgroundPolicy.DisconnectImmediately, BackgroundPolicy.DisconnectAfter(10.seconds))) {
+                val manager = manager(FakeSocketIOServer(backgroundScope))
+                val handle = BackgroundPolicyPlugin(policy) { lifecycle }.attach(manager)
+                Thread { handle.cancel() }.apply { start() }.join()
+                // The app goes to the background before the main thread removed the observer.
+                lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMinutes(1))
+                runCurrent()
+                assertFalse(manager.isPaused)
+                assertEquals(0, lifecycle.lifecycle.observerCount)
+                lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+            }
+        }
+
+    @Test
+    fun aFailedSetupLeavesNoNetworkCallback() =
+        guarded {
+            val error = runCatching { manager(FakeSocketIOServer(backgroundScope)) { error("setup") } }.exceptionOrNull()
+            assertEquals("setup", error?.message)
+            runCurrent()
+            assertTrue(networkCallbacks().isEmpty())
+        }
+
+    // Android 11 throws a SecurityException from registerDefaultNetworkCallback although the permission is granted.
+    @Test
+    @Config(shadows = [RefusingConnectivityManager::class])
+    fun theClientWorksWhenTheNetworkCannotBeWatched() =
+        guarded {
+            val manager = manager(FakeSocketIOServer(backgroundScope))
+            val socket = manager.socket("/")
+            runCurrent()
+            assertTrue(socket.connected)
+            assertNull(manager.networkStatus)
+            assertTrue(ShadowLog.getLogs().any { "cannot watch the network" in it.msg.orEmpty() })
+            manager.close()
+            runCurrent()
+        }
+
+    @Implements(ConnectivityManager::class)
+    class RefusingConnectivityManager : ShadowConnectivityManager() {
+        @Implementation
+        override fun registerDefaultNetworkCallback(
+            callback: ConnectivityManager.NetworkCallback,
+        ): Unit = throw SecurityException("Package android does not belong to 10123")
+    }
+
+    @Test
+    fun savesEntriesWithAnyNameAndKeepsTheirOrder() {
+        val entries = mapOf("z" to "1", "socketio.order" to "2", "a" to "3")
+        val restored = SavedSocketConfig.fromBundle(Bundle(SavedSocketConfig("https://example.com", query = entries, extraHeaders = entries).toBundle()))!!
+        assertEquals(entries.toList(), restored.query.toList())
+        assertEquals(entries.toList(), restored.extraHeaders.toList())
+    }
+
+    @Test
+    fun readsAConfigurationSavedByAnEarlierVersion() {
+        fun entries(vararg pairs: Pair<String, String>) =
+            Bundle().apply {
+                pairs.forEach { (key, value) -> putString(key, value) }
+                putStringArrayList("socketio.order", ArrayList(pairs.map { it.first }))
+            }
+        val bundle = SavedSocketConfig("https://example.com").toBundle()
+        for (key in listOf("socketio.query.order", "socketio.headers.order")) bundle.remove(key)
+        bundle.putBundle("socketio.query", entries("z" to "1", "a" to "2"))
+        bundle.putBundle("socketio.headers", entries("X-B" to "1", "X-A" to "2"))
+        val restored = SavedSocketConfig.fromBundle(bundle)!!
+        assertEquals(listOf("z" to "1", "a" to "2"), restored.query.toList())
+        assertEquals(listOf("X-B" to "1", "X-A" to "2"), restored.extraHeaders.toList())
     }
 }

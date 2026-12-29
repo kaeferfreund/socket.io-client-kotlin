@@ -23,7 +23,8 @@ internal class BackgroundPolicyPlugin(
 ) : SocketManagerPlugin {
     override fun attach(manager: SocketManager): Cancellable {
         val main = Handler(Looper.getMainLooper())
-        val pause = Runnable { manager.pause() }
+        val cancelled = AtomicBoolean(false)
+        val pause = Runnable { if (!cancelled.get()) manager.pause() }
         val inBackground = {
             when (policy) {
                 BackgroundPolicy.KeepAlive -> Unit
@@ -42,9 +43,11 @@ internal class BackgroundPolicyPlugin(
                     manager.resume()
                 }
 
-                override fun onStop(owner: LifecycleOwner) = inBackground()
+                override fun onStop(owner: LifecycleOwner) {
+                    // Cancelled on another thread, the observer stays registered until the main thread gets to it.
+                    if (!cancelled.get()) inBackground()
+                }
             }
-        val cancelled = AtomicBoolean(false)
         // Lifecycle observers must be added and removed on the main thread.
         val register =
             Runnable {
@@ -60,7 +63,12 @@ internal class BackgroundPolicyPlugin(
         return Cancellable {
             cancelled.set(true)
             main.removeCallbacks(pause)
-            val unregister = Runnable { lifecycleOwner().lifecycle.removeObserver(observer) }
+            val unregister =
+                Runnable {
+                    lifecycleOwner().lifecycle.removeObserver(observer)
+                    // Posted by an onStop that ran while this was cancelled on another thread.
+                    main.removeCallbacks(pause)
+                }
             if (Looper.myLooper() == Looper.getMainLooper()) unregister.run() else main.post(unregister)
         }
     }
