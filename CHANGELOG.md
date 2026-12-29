@@ -4,6 +4,30 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [semantic versioning](https://semver.org/).
 
+## 18.1.0 — 2026-12-29
+
+Fixes for apps that use several namespaces on one connection, or that switch users
+without restarting. The upgrade is only the new version number: the public API is
+the same as in 18.0.0.
+
+### Fixed
+
+- **Leaving a namespace and joining it again at once no longer costs the connection.**
+  `socket.disconnect().connect()` while another namespace was in use could make the
+  server close the connection for all of them; with polling, right after an emit, it
+  always did. The next CONNECT now waits until the server has read the DISCONNECT: with
+  polling for the answer to the request, on a WebSocket for the pong to a ping. That
+  takes one round trip.
+- A namespace that was left before the server answered its CONNECT could never be
+  joined again on that connection when the answer did not come. The wait now ends
+  after the connection timeout. Once the server answers again, the client opens a new
+  connection, because a late answer could belong to the old credentials.
+- `connect()` in a disconnect listener also works during `manager.disconnect()`. The
+  new connection was closed at once and the socket stayed disconnected.
+- An emit that another thread made just before a listener called
+  `clearRecoveryState()` could be sent in the session of the next user. It is now
+  dropped, and its acknowledgement fails.
+
 ## 18.0.0 — 2026-12-29
 
 A reliability release. A full review of the library found cases in which a

@@ -40,7 +40,7 @@ It is an independent community project, not an official Socket.IO release.
 ```kotlin
 // app/build.gradle.kts
 dependencies {
-    implementation("io.github.kaeferfreund.socketio:socketio-android:18.0.0")
+    implementation("io.github.kaeferfreund.socketio:socketio-android:18.1.0")
 }
 ```
 

@@ -491,4 +491,56 @@ class EmitLifecycleTest {
                 assertTrue(failures.single() is SocketDisconnectedException)
             }
         }
+
+    // ---- clearRecoveryState() and emits of another thread -----------------------------------
+
+    @Test
+    fun anEmitMadeBeforeTheRecoveryStateWasClearedStaysOutOfTheNextSession() =
+        runClientTest {
+            for (retry in listOf(0, 2)) {
+                val h = clientHarness { namespace("/a") }
+                val manager = h.manager()
+                manager.socket("/")
+                val socket = manager.socket("/a", SocketOptions { retries = retry })
+                h.settle()
+                val failures = ArrayList<Throwable?>()
+                val received = ArrayList<String>()
+                h.server.namespace("/a").onConnection { client ->
+                    for (name in listOf("old", "new")) client.on(name) { _, ack -> received += name.also { ack?.invoke(emptyList()) } }
+                }
+                h.onExecutor(manager) {
+                    thread { socket.timeout(5.seconds).emit("old") { failures += it.exceptionOrNull() } }.join()
+                    socket.disconnect()
+                    socket.clearRecoveryState()
+                    socket.connect()
+                    thread { socket.timeout(5.seconds).emit("new") { failures += it.exceptionOrNull() } }.join()
+                }
+                advanceTimeBy(1.seconds)
+                h.settle()
+                assertTrue(socket.connected)
+                assertEquals(listOf("new"), received, "with $retry retries")
+                assertEquals(2, failures.size)
+                assertTrue(failures[0] is SocketDisconnectedException)
+                assertEquals(null, failures[1])
+            }
+        }
+
+    @Test
+    fun anEmitThatGoesOutAtOnceIsNotAffectedByClearingTheRecoveryState() =
+        runClientTest {
+            val h = clientHarness()
+            val manager = h.manager()
+            val socket = manager.socket("/")
+            h.settle()
+            var answered = 0
+            h.onExecutor(manager) {
+                thread { socket.emit("echo", "x") { if (it.isSuccess) answered++ } }.join()
+                socket.clearRecoveryState()
+            }
+            // Made before the call, on the same thread.
+            socket.emit("echo", "y") { if (it.isSuccess) answered++ }
+            socket.clearRecoveryState()
+            h.settle()
+            assertEquals(2, answered)
+        }
 }

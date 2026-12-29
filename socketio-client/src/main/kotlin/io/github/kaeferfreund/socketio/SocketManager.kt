@@ -34,7 +34,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
 
 /**
  * One connection to a Socket.IO server, shared by any number of namespace
@@ -166,9 +168,19 @@ public class SocketManager(
     internal var terminated = false
         private set
 
-    /** Namespaces that had a session on the current connection, and those that gave up an unanswered CONNECT. Executor only. */
+    // Namespaces of the current connection. Executor only.
+
+    /** Had a session. */
     private val pastSessions = HashSet<String>()
-    private val givenUpConnects = HashSet<String>()
+
+    /** Gave up an unanswered CONNECT, with the timer that ends the wait for its answer. */
+    private val givenUpConnects = HashMap<String, Cancellable>()
+
+    /** That time was up: the next answer may still be the one to that CONNECT. */
+    private val overdueConnects = HashSet<String>()
+
+    /** Sent a DISCONNECT the server may not have read yet, with the timer that ends the wait for that. */
+    private val leaving = HashMap<String, Cancellable>()
 
     /** Callbacks of [open] waiting for the attempt in progress. */
     private val openCallbacks = ArrayList<(Throwable?) -> Unit>()
@@ -393,8 +405,12 @@ public class SocketManager(
      */
     public fun disconnect() {
         executor.execute {
+            val current = engine
             for (socket in nsps.values) socket.disconnectOnExecutor()
-            closeOnExecutor()
+            // A disconnect listener may have called connect(). JavaScript closes that connection
+            // too, and nothing opens another one for the socket that waits for it.
+            if (engine === current || readyState == ManagerState.CLOSED) closeOnExecutor()
+            if (readyState == ManagerState.CLOSED && nsps.values.any { it.isActive }) openOnExecutor(null)
         }
     }
 
@@ -699,20 +715,66 @@ public class SocketManager(
     private fun ondecoded(packet: SocketIOPacket) {
         // nextTick, as in JavaScript: the packet is handled right after the current transport
         // callback, before a close event that was already queued behind it.
-        executor.nextTick { if (packet.nsp in givenUpConnects) onGivenUpSession(packet) else emit(ManagerEvent.Packet(packet)) }
+        executor.nextTick {
+            when {
+                packet.nsp in givenUpConnects -> onGivenUpSession(packet)
+                packet.nsp in overdueConnects && packet.answersConnect -> onOverdueAnswer(packet)
+                else -> emit(ManagerEvent.Packet(packet))
+            }
+        }
     }
 
     /**
      * [nsp] no longer waits for the answer to the CONNECT it sent. JavaScript takes that answer for
      * the next CONNECT: after `disconnect()`, a new `auth` and `connect()`, the socket would use the
      * session of the old credentials.
+     *
+     * A server that never answers must not block the namespace for good, so the next CONNECT waits
+     * no longer than the connection timeout, counted from [sentAt].
      */
-    internal fun giveUpConnect(nsp: String) {
-        if (readyState == ManagerState.OPEN) givenUpConnects += nsp
+    internal fun giveUpConnect(
+        nsp: String,
+        sentAt: TimeMark,
+    ) {
+        if (readyState != ManagerState.OPEN) return
+        givenUpConnects[nsp] =
+            executor.schedule((answerLimit - sentAt.elapsedNow()).coerceAtLeast(Duration.ZERO)) {
+                givenUpConnects -= nsp
+                overdueConnects += nsp
+                nsps[nsp]?.onopen()
+            }
     }
 
-    /** Whether a CONNECT for [nsp] can be sent now; one that was given up is answered first. */
-    internal fun acceptsConnect(nsp: String): Boolean = readyState == ManagerState.OPEN && nsp !in givenUpConnects
+    /** How long the next CONNECT of a namespace waits for what the server owes to the last one. */
+    private val answerLimit: Duration get() = connectTimeout?.takeIf(Duration::isFinite) ?: DEFAULT_ANSWER_LIMIT
+
+    /** Whether a CONNECT for [nsp] can be sent now: a given up one is answered and the last session ended first. */
+    internal fun acceptsConnect(nsp: String): Boolean = readyState == ManagerState.OPEN && nsp !in givenUpConnects && nsp !in leaving
+
+    /**
+     * Ends the session of [nsp] and keeps its next CONNECT back until the server has read that.
+     *
+     * The server handles a DISCONNECT one tick after it read it. A CONNECT it reads together with
+     * it still finds the old session, for which the server closes the whole connection, with every
+     * other namespace on it. JavaScript sends both at once.
+     */
+    internal fun leave(nsp: String) {
+        val engine = engine
+        packet(SocketIOPacket(SocketIOPacketType.DISCONNECT, nsp), compress = true)
+        // Sending may have closed the connection.
+        if (engine == null || readyState != ManagerState.OPEN || this.engine !== engine) return
+        val rejoin: () -> Unit = {
+            leaving -= nsp
+            nsps[nsp]?.onopen()
+        }
+        val timer = executor.schedule(answerLimit, rejoin)
+        leaving[nsp] = timer
+        engine.whenRead { read ->
+            if (leaving[nsp] !== timer) return@whenRead
+            timer.cancel()
+            if (read) rejoin() else leaving[nsp] = executor.schedule(REJOIN_PAUSE, rejoin)
+        }
+    }
 
     internal fun rememberSession(nsp: String) {
         pastSessions += nsp
@@ -724,13 +786,32 @@ public class SocketManager(
     /** Ends the session of a CONNECT that was given up before its answer, then lets the next one start. */
     private fun onGivenUpSession(packet: SocketIOPacket) {
         emitToApplication(ManagerEvent.Packet(packet))
-        val accepted = packet.type == SocketIOPacketType.CONNECT
-        if (!accepted && packet.type != SocketIOPacketType.CONNECT_ERROR) return
+        if (!packet.answersConnect) return
         // A listener called above may have closed the connection.
-        if (!givenUpConnects.remove(packet.nsp)) return
+        val deadline = givenUpConnects.remove(packet.nsp) ?: return
+        deadline.cancel()
         rememberSession(packet.nsp)
-        if (accepted) packet(SocketIOPacket(SocketIOPacketType.DISCONNECT, packet.nsp), compress = true)
-        nsps[packet.nsp]?.onopen()
+        if (packet.type == SocketIOPacketType.CONNECT) leave(packet.nsp) else nsps[packet.nsp]?.onopen()
+    }
+
+    private val SocketIOPacket.answersConnect: Boolean
+        get() = type == SocketIOPacketType.CONNECT || type == SocketIOPacketType.CONNECT_ERROR
+
+    /**
+     * Nothing in an answer tells whether it belongs to the overdue CONNECT, with its old
+     * credentials, or to the one sent since. A socket that waits for one, or uses one, needs a
+     * connection on which there is only one CONNECT.
+     */
+    private fun onOverdueAnswer(packet: SocketIOPacket) {
+        emitToApplication(ManagerEvent.Packet(packet))
+        // A listener called above may have closed the connection.
+        if (!overdueConnects.remove(packet.nsp)) return
+        rememberSession(packet.nsp)
+        if (nsps[packet.nsp]?.isActive == true) {
+            engineErrorClose(EngineIOException("the server answered a CONNECT for ${packet.nsp} after its time was up"))
+        } else if (packet.type == SocketIOPacketType.CONNECT) {
+            leave(packet.nsp)
+        }
     }
 
     /** The current reconnection attempt number, `0` outside reconnection. */
@@ -766,7 +847,11 @@ public class SocketManager(
         reconstructionTimer = null
         decoder.destroy()
         pastSessions.clear()
+        givenUpConnects.values.forEach(Cancellable::cancel)
         givenUpConnects.clear()
+        overdueConnects.clear()
+        leaving.values.forEach(Cancellable::cancel)
+        leaving.clear()
     }
 
     /** `_close()`: stop reconnecting and close with `"forced close"`. */
@@ -937,6 +1022,12 @@ public class SocketManager(
 
         /** How long [close] waits for the connection to send its last packets. */
         val CLOSE_GRACE: Duration = 10.seconds
+
+        /** How long a namespace waits after its DISCONNECT when the WebSocket client cannot tell that the server read it. */
+        val REJOIN_PAUSE: Duration = 50.milliseconds
+
+        /** How long the server has for an answer when there is no connection timeout. */
+        val DEFAULT_ANSWER_LIMIT: Duration = 20.seconds
     }
 }
 

@@ -205,6 +205,13 @@ public interface EngineWebSocketConnection {
      */
     public val maxQueuedBytes: Long get() = Long.MAX_VALUE
 
+    /**
+     * Calls [read] once the peer has read everything sent so far, from any thread, or never when the
+     * connection ends first. `false` when this client cannot find that out.
+     */
+    @InternalSocketIOApi
+    public fun whenRead(read: () -> Unit): Boolean = false
+
     /** Starts the closing handshake. */
     public fun close(
         code: Int,

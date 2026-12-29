@@ -594,4 +594,33 @@ class ReentrantCallTest {
             managers.last().close()
             h.settle()
         }
+
+    // ---- connect() from a disconnect listener -----------------------------------------------
+
+    @Test
+    fun aDisconnectListenerCanConnectAgainWhileTheManagerDisconnects() =
+        runClientTest {
+            for (others in listOf(emptyList(), listOf("/"), listOf("/b"), listOf("/", "/b"))) {
+                val h = clientHarness { listOf("/a", "/b").forEach { namespace(it) } }
+                val manager = h.manager()
+                val before = if ("/" in others) listOf(manager.socket("/")) else emptyList()
+                val socket = manager.socket("/a")
+                val all = before + if ("/b" in others) listOf(manager.socket("/b")) else emptyList()
+                h.settle()
+                assertTrue(socket.connected && all.all { it.connected })
+                var again = true
+                socket.onDisconnect { _, _ -> if (again) socket.connect().also { again = false } }
+                manager.disconnect()
+                advanceTimeBy(1.seconds)
+                h.settle()
+                assertTrue(socket.connected, "with $others")
+                assertTrue(all.none { it.active })
+                assertEquals(2, h.server.engine.sessions.size)
+                manager.disconnect()
+                advanceTimeBy(10.seconds)
+                h.settle()
+                assertFalse(socket.active || socket.connected)
+                assertEquals(0, h.server.engine.sessions.values.count { it.isOpen })
+            }
+        }
 }

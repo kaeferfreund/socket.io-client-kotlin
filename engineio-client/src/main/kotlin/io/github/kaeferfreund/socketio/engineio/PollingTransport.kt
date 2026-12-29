@@ -21,6 +21,9 @@ import kotlin.time.Duration.Companion.seconds
 public class PollingTransport(
     options: TransportOptions,
 ) : EngineTransport(options) {
+    /** The engine asks after a drain: the server answers a POST once it has read the packets in it. */
+    override fun whenRead(block: (Boolean) -> Unit): Unit = block(true)
+
     override val name: String get() = NAME
 
     private val http: EngineHttpClient =

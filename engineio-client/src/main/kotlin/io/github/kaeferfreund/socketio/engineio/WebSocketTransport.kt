@@ -139,6 +139,12 @@ public class WebSocketTransport(
         }
     }
 
+    override fun whenRead(block: (Boolean) -> Unit) {
+        val ws = connection ?: return
+        val current = generation
+        if (!ws.whenRead { executor.post { if (current == generation) block(true) } }) block(false)
+    }
+
     private fun clearOutgoing() {
         outgoing.clear()
         encodedFirst = null

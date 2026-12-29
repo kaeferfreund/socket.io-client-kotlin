@@ -25,9 +25,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration
+import kotlin.time.TimeMark
 
 /**
  * A namespace connection multiplexed over a [SocketManager]: a port of
@@ -73,6 +75,7 @@ public class Socket internal constructor(
 
     /** Whether the CONNECT this socket sent on the current connection is not answered yet. */
     private var connectPending = false
+    private var connectSentAt: TimeMark? = null
 
     /** Counts ended namespace sessions; an acknowledgement belongs to the session it was received in. */
     private var sessionEpoch = 0L
@@ -221,13 +224,19 @@ public class Socket internal constructor(
      * acknowledgements of other emits it already sent are still answered.
      */
     public fun clearRecoveryState(): Socket {
+        val call = clearCalls.incrementAndGet()
         executor.execute {
+            clearedCalls = maxOf(clearedCalls, call)
             pid = null
             lastOffset = null
             dropPending()
         }
         return this
     }
+
+    /** Calls of [clearRecoveryState], and the last one that took effect. */
+    private val clearCalls = AtomicInteger()
+    private var clearedCalls = 0
 
     /** Drops what is waiting to be sent or delivered; see [clearRecoveryState]. */
     private fun dropPending() {
@@ -315,7 +324,7 @@ public class Socket internal constructor(
     }
 
     internal fun disconnectOnExecutor() {
-        if (connectedState) packet(SocketIOPacket(SocketIOPacketType.DISCONNECT, namespace), compress = true)
+        if (connectedState) manager.leave(namespace)
         destroy()
         if (connectedState) {
             onclose(DisconnectReason.IO_CLIENT_DISCONNECT, null)
@@ -328,7 +337,7 @@ public class Socket internal constructor(
         subs?.forEach(Cancellable::cancel)
         subs = null
         activeView = false
-        if (connectPending) manager.giveUpConnect(namespace)
+        if (connectPending) connectSentAt?.let { manager.giveUpConnect(namespace, it) }
         connectPending = false
         endSession()
         cancelProvider()
@@ -407,6 +416,7 @@ public class Socket internal constructor(
         // Set first: sending may close the transport synchronously (a message larger than the
         // WebSocket client can queue), and the close resets it for the next connection.
         connectPending = true
+        connectSentAt = executor.timeSource.markNow()
         packet(SocketIOPacket(SocketIOPacketType.CONNECT, namespace, payload), compress = true)
     }
 
@@ -807,10 +817,14 @@ public class Socket internal constructor(
             val reportsErrors = withError || (flags.timeout ?: options.ackTimeout) != null || (options.retries > 0 && !flags.volatile)
             if (ack != null && reportsErrors) ack(error, emptyList())
         }
+        val cleared = clearCalls.get()
         executor.execute(
             {
                 if (handle?.cancelled == true) return@execute
-                if (terminated) reject() else emitOnExecutor(OutgoingEvent(name, args), flags, ack, withError, handle)
+                // clearRecoveryState() on the executor overtakes an emit another thread made before
+                // it. Unless that emit goes out at once, it would wait for the next session.
+                val outlived = cleared < clearedCalls && (!canSend() || (options.retries > 0 && !flags.volatile))
+                if (terminated || outlived) reject() else emitOnExecutor(OutgoingEvent(name, args), flags, ack, withError, handle)
             },
             onRejected = reject,
         )

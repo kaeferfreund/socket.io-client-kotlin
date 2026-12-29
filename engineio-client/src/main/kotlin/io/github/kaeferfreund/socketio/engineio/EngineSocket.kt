@@ -72,6 +72,10 @@ public class EngineSocket(
     private val logger = options.logger
 
     private var prevBufferLen = 0
+
+    /** Packets that left [buffer], and what waits for a given number of them. */
+    private var drainedPackets = 0L
+    private val readWaiters = ArrayDeque<Pair<Long, (Boolean) -> Unit>>()
     private var pingInterval: Duration = Duration.ZERO
     private var pingTimeout: Duration = Duration.ZERO
     private var maxPayload: Long? = -1
@@ -297,7 +301,22 @@ public class EngineSocket(
         val sent = minOf(prevBufferLen, buffer.size)
         buffer.subList(0, sent).clear()
         prevBufferLen = 0
+        drainedPackets += sent
+        // Before the next packets are handed over, which these do not have to wait for.
+        while (readWaiters.isNotEmpty() && readWaiters.first().first <= drainedPackets) {
+            val block = readWaiters.removeFirst().second
+            transport?.whenRead(block)
+        }
         if (buffer.isEmpty()) events.emit(EngineEvent.Drain) else flush()
+    }
+
+    /**
+     * Calls [block] with `true` once the server has read every packet sent so far, or with `false`
+     * once they were handed over when the transport cannot tell. Never when the connection closes first.
+     */
+    @InternalSocketIOApi
+    public fun whenRead(block: (Boolean) -> Unit) {
+        if (buffer.isEmpty()) transport?.whenRead(block) else readWaiters += (drainedPackets + buffer.size) to block
     }
 
     private fun flush() {
@@ -469,6 +488,7 @@ public class EngineSocket(
         events.emit(EngineEvent.Close(reason, description))
         buffer = ArrayList()
         prevBufferLen = 0
+        readWaiters.clear()
     }
 
     private fun probe(name: String) {

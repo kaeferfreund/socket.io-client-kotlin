@@ -150,6 +150,12 @@ public abstract class EngineTransport(
     internal val requestPath: String =
         if (options.path.isEmpty() || options.path.startsWith('/')) options.path else "/" + options.path
 
+    /**
+     * Calls [block] with `true` once the server has read everything handed to this transport so far,
+     * or with `false` when the transport cannot tell. Never when it closes first.
+     */
+    internal open fun whenRead(block: (Boolean) -> Unit): Unit = block(false)
+
     /** Starts connecting. */
     public fun open() {
         readyState = TransportState.OPENING
