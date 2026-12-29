@@ -87,9 +87,29 @@ is unchanged:
 | An acknowledgement for an emit that is still in the send buffer, or a volatile emit that was dropped | Completes the callback | Ignored; the callback waits for the real answer or its timeout |
 | A namespace CONNECT with a session id that answers no CONNECT of this socket (for example while the auth provider is still running) | Connects the namespace | Ignored |
 | A namespace CONNECT_ERROR, or a CONNECT without a session id (a v2.x server), that answers no CONNECT of this socket (for example on a connected socket) | Emits `connect_error`; CONNECT_ERROR also destroys the socket but leaves it marked as connected, so `connect()` does nothing | Ignored |
-| `event.ack.send(…)` after the connection that delivered the event closed | Sent on the current connection | Not sent: the new server session numbers its requests from 0 again |
+| `event.ack.send(…)` after the connection that delivered the event closed | Sent on the current connection | Not sent: after a server restart, or on another server node, the same id can belong to a different request |
 | Events received before a CONNECT on a connection that then closed | Delivered after the next CONNECT | Dropped |
+| `connect()` while a CONNECT of the socket is unanswered (called twice, or right after `manager.socket()` on an open connection) | Sends another CONNECT. The server creates a second session or closes the connection | No second CONNECT, and a running auth provider is not called again |
+| `disconnect()` before the server answered the CONNECT, while another namespace keeps the connection open | The session stays on the server. After `connect()`, possibly with another `auth`, its answer counts for the new CONNECT | The session is ended as soon as the server confirms it; the next CONNECT is sent after that and gets its own session |
+| The server ends the old session after `disconnect()` and `connect()` | Ends the new attempt too | Ignored |
+| Events that arrive on the same connection after `disconnect()` and `connect()` but before the new CONNECT | Delivered to the new session | Dropped; they belong to the old session |
 | `SocketIO.io` called from several threads for one namespace | Not possible (single-threaded) | Only one caller gets the cached manager; the others get a new connection, as a later call does |
+
+### Reconnection and delivery
+
+In these situations the JavaScript client loses a connection or sends or delivers
+something twice or too late. This client deviates on purpose:
+
+| Situation | JavaScript client | This client |
+| --- | --- | --- |
+| `manager.open()` (or its alias `manager.connect()`) while the manager waits for its next reconnection attempt | Connects, but stays in the interrupted cycle without a timer: neither a failure nor a later loss of the connection is followed by another attempt | The waiting attempt ends, the client connects at once, and automatic reconnection starts over with the first delay. As with every `open(callback)`, a failure reported to the callback starts no reconnection |
+| The connection ends without an error before it opened (network change, server closes at once) | Waits for `timeout`, or forever with `timeout` off | The attempt fails at once and is retried |
+| `manager.open(callback)` while open or opening, or closed before it opened | The callback never runs | Success when already open; otherwise the outcome of the attempt in progress. A connection that opened counts as a success, also when a listener closes it at once |
+| `manager.reconnection(false)`, then `true` | Stays off for the connection in use | On again. Turning it off while waiting also ends the waiting attempt |
+| A polling response with several packets, where a listener disconnects and reconnects on the first event | The remaining packets are handled as part of the new session | Every packet is handled completely before the next one, listeners included unless a `callbackDispatcher` runs them elsewhere; packets of a closed connection are dropped |
+| `retries`, emit after standby on a connection whose heartbeat expired | The try is written to the dead connection and sent again after the reconnect | The try starts on the new connection |
+| `retries`, an emit made in a `connect` listener | Can be sent twice | Sent once |
+| `tryAllTransports` with `rememberUpgrade`, and the remembered WebSocket fails | The first entry of `transports` is taken off the list, so the next try can be WebSocket again. When the WebSocket is closed without an error, nothing else is tried | The transport that failed or was closed before the handshake is taken off the list, and the next one is tried |
 
 ## Engine.IO connection hardening
 

@@ -174,6 +174,7 @@ public object SocketIOJson {
         if (value == 0.0) return "0"
         val negative = value < 0
         val magnitude = kotlin.math.abs(value)
+        shortDecimal(magnitude)?.let { return if (negative) "-$it" else it }
         // Number::toString: the fewest digits k that read back as the same double; among the
         // k-digit candidates (at most the neighbours below and above), the closest, then the even.
         val exact = BigDecimal(magnitude)
@@ -211,6 +212,32 @@ public object SocketIOJson {
             }
         return if (negative) "-$body" else body
     }
+
+    /**
+     * [value] when it is a decimal of at most 15 significant digits and 12 decimal places,
+     * which covers prices, coordinates and most measurements, else `null`.
+     *
+     * Two different decimals of at most 15 digits never read as the same double, so the one
+     * found is the shortest. `digits / 10^places` divides two exactly representable numbers and
+     * is therefore correctly rounded: when it equals [value], the decimal reads back as [value].
+     */
+    private fun shortDecimal(value: Double): String? {
+        if (value < 1e-3 || value >= 1e15) return null
+        for (places in POWERS_OF_TEN.indices) {
+            val scaled = value * POWERS_OF_TEN[places]
+            if (scaled >= 1e15) return null
+            val rounded = Math.rint(scaled)
+            if (rounded / POWERS_OF_TEN[places] != value) continue
+            val digits = rounded.toLong().toString().padStart(places + 1, '0')
+            val whole = digits.substring(0, digits.length - places)
+            val fraction = digits.substring(digits.length - places).trimEnd('0')
+            return if (fraction.isEmpty()) whole else "$whole.$fraction"
+        }
+        return null
+    }
+
+    /** 10^0 to 10^12, all exact. */
+    private val POWERS_OF_TEN = doubleArrayOf(1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12)
 
     /**
      * JavaScript `Number(string)` (the StringToNumber abstract operation):
@@ -569,7 +596,8 @@ private class JsonReader(
             if (pos == digits) fail("expected exponent digits")
         }
         val literal = text.substring(start, pos)
-        if (integral && literal.length <= 19) {
+        // A Long has at most 19 digits and a sign.
+        if (integral && literal.length <= 20) {
             literal.toLongOrNull()?.let { return SocketIOValue.Number.of(it) }
         }
         return SocketIOValue.Number.of(literal.toDouble())

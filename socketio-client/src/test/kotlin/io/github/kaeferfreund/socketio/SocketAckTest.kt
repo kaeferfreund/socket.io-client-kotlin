@@ -164,7 +164,7 @@ class SocketAckTest {
             advanceTimeBy(2.seconds)
             assertTrue(socket.connected)
             assertEquals(2, pending.size)
-            // The new server session numbers its acknowledgements from 0 again.
+            // A restarted server, or another node, can use the same acknowledgement id again.
             pending[0].send("stale")
             h.settle()
             assertEquals(emptyList<List<SocketIOValue>>(), answers)

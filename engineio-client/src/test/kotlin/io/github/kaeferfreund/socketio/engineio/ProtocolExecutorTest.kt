@@ -2,6 +2,7 @@ package io.github.kaeferfreund.socketio.engineio
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -38,6 +39,61 @@ class ProtocolExecutorTest {
             other.shutdown()
         }
     }
+
+    @Test
+    fun aCollectorThatRunsInPlaceIsHeardAfterTheRunningTask() =
+        runTest {
+            val executor = ProtocolExecutor(StandardTestDispatcher(testScheduler), testScheduler.timeSource)
+            val flow = MutableStateFlow(0)
+            val order = ArrayList<String>()
+            backgroundScope.launch(Dispatchers.Unconfined) {
+                flow.collect { value ->
+                    if (value == 0) return@collect
+                    order += "collected $value"
+                    executor.execute { order += "asked for $value" }
+                    executor.execute({ order += "asked again for $value" }, onRejected = { order += "rejected" })
+                }
+            }
+            executor.post {
+                executor.publish(flow, 1)
+                order += "published 1"
+                executor.execute { order += "inline" }
+            }
+            executor.post { order += "next task" }
+            // Outside a task, for example in a coroutine on the executor.
+            executor.scope.launch {
+                executor.publish(flow, 2)
+                order += "published 2"
+            }
+            advanceUntilIdle()
+            assertEquals(
+                listOf("collected 1", "published 1", "inline", "asked for 1", "asked again for 1", "next task") +
+                    listOf("collected 2", "published 2", "asked for 2", "asked again for 2"),
+                order,
+            )
+            executor.shutdown()
+        }
+
+    @Test
+    fun whatACollectorAskedForIsRejectedWhenTheTaskShutsTheExecutorDown() =
+        runTest {
+            val executor = ProtocolExecutor(StandardTestDispatcher(testScheduler), testScheduler.timeSource)
+            val flow = MutableStateFlow(0)
+            val order = ArrayList<String>()
+            backgroundScope.launch(Dispatchers.Unconfined) {
+                flow.collect { value ->
+                    if (value == 0) return@collect
+                    executor.execute { order += "ran" }
+                    executor.execute({ order += "ran" }, onRejected = { order += "rejected" })
+                }
+            }
+            executor.post {
+                executor.publish(flow, 1)
+                executor.shutdown()
+            }
+            advanceUntilIdle()
+            assertEquals(listOf("rejected"), order)
+        }
 
     @Test
     fun nextTickRunsBeforeWorkQueuedEarlierLikeAMicrotask() =

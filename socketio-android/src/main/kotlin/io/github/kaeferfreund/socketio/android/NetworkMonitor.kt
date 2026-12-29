@@ -10,6 +10,7 @@ import io.github.kaeferfreund.socketio.engineio.Cancellable
 import io.github.kaeferfreund.socketio.engineio.LogLevel
 import kotlinx.coroutines.flow.MutableStateFlow
 import okhttp3.OkHttpClient
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Follows the default network with `registerDefaultNetworkCallback`:
@@ -48,9 +49,11 @@ internal class NetworkMonitor(
             status.value = NetworkStatus(available = false, metered = false, validated = false)
             if (settings.reconnectOnNetworkAvailable) manager.setNetworkAvailable(false)
         }
+        val stopped = AtomicBoolean(false)
         val callback =
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    if (stopped.get()) return
                     val previous = current
                     current = network
                     bind(network)
@@ -66,7 +69,7 @@ internal class NetworkMonitor(
                 }
 
                 override fun onLost(network: Network) {
-                    if (network != current) return
+                    if (stopped.get() || network != current) return
                     current = null
                     if (settings.bindToActiveNetwork) binding.network = null
                     status.value = NetworkStatus(available = false, metered = false, validated = false)
@@ -80,7 +83,7 @@ internal class NetworkMonitor(
                     network: Network,
                     capabilities: NetworkCapabilities,
                 ) {
-                    if (network != current) return
+                    if (stopped.get() || network != current) return
                     bind(network, capabilities)
                     status.value =
                         NetworkStatus(
@@ -90,12 +93,29 @@ internal class NetworkMonitor(
                         )
                 }
             }
-        connectivity.registerDefaultNetworkCallback(callback)
+        try {
+            connectivity.registerDefaultNetworkCallback(callback)
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: RuntimeException,
+        ) {
+            // Android 11 sometimes throws a SecurityException here although the permission is granted,
+            // and an app may have used up its callbacks. The client works without the monitor.
+            logger.log(LogLevel.WARN, "network", "cannot watch the network; connection losses are found by timeouts only", e)
+            networkStatusByManager.remove(manager)
+            binding.network = null
+            manager.setNetworkAvailable(true)
+            return Cancellable.NONE
+        }
         return Cancellable {
+            // Also when Android keeps the callback registered.
+            stopped.set(true)
             try {
                 connectivity.unregisterNetworkCallback(callback)
-            } catch (e: IllegalArgumentException) {
-                // already unregistered
+            } catch (
+                @Suppress("TooGenericExceptionCaught") e: RuntimeException,
+            ) {
+                // Already unregistered, or refused like the registration above: closing goes on.
+                logger.log(LogLevel.DEBUG, "network", "the network callback was not unregistered", e)
             }
             networkStatusByManager.remove(manager)
         }

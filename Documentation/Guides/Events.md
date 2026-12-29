@@ -212,9 +212,11 @@ indicators, telemetry.
 socket.volatile.emit("cursor", mapOf("x" to 120, "y" to 240))
 ```
 
-When the transport cannot write immediately (including while disconnected), a
-volatile event is dropped instead of buffered. Volatile emits bypass the
-[retry queue](Acknowledgements.md#retries).
+A volatile event is dropped instead of buffered while there is no connection and
+while an open connection is busy writing. In one case it is buffered like any other
+event, as in the JavaScript client: the connection is open but this namespace is not
+connected (yet). Check `socket.connected` first if a late update would do harm.
+Volatile emits bypass the [retry queue](Acknowledgements.md#retries).
 
 `socket.volatile`, `socket.timeout(...)` and `socket.compress(...)` return an
 immutable `SocketEmitter`. Flags combine and the emitter can be kept and reused:

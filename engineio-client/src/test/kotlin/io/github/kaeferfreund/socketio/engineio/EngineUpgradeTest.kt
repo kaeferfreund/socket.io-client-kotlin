@@ -74,6 +74,31 @@ class EngineUpgradeTest {
             h.close()
         }
 
+    // A volatile emit in a "connect" listener is only dropped when the listener sees the new, busy transport.
+    @Test
+    fun theLastPacketOfThePollAnUpgradeWaitsForIsHandledAfterTheSwitch() =
+        runTest {
+            val h = engineHarness()
+            h.server.releasePollOnProbe = false
+            val engine = h.engine()
+            val handled = ArrayList<String>()
+            h.executor.execute {
+                engine.events.on(EngineEvent.Message::class.java) { event ->
+                    // The Socket.IO layer handles a decoded packet on the next tick.
+                    h.executor.nextTick { handled += "${(event.data as EngineIOData.Text).value} on ${engine.transport!!.name}" }
+                }
+                engine.events.on(EngineEvent.Upgrading::class.java) {
+                    // Answers the pending poll, for which the upgrade now waits.
+                    h.server.sessions.values
+                        .single()
+                        .send("last")
+                }
+            }
+            h.settle()
+            assertEquals(listOf("hi on polling", "last on websocket"), handled)
+            h.close()
+        }
+
     @Test
     fun aFailedProbeKeepsPollingAndReportsUpgradeError() =
         runTest {

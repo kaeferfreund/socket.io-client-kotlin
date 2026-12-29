@@ -61,7 +61,7 @@ public class EventEmitter<E : Any> {
 
     /** Removes every listener, or only those registered for exactly [type]. */
     public fun removeAllListeners(type: Class<out E>? = null) {
-        if (type == null) entries.clear() else entries.removeAll { it.type == type }
+        if (type == null) entries.clear() else entries.removeIf { it.type == type }
     }
 }
 

@@ -20,14 +20,17 @@ import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.Buffer
+import okio.BufferedSink
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import java.io.IOException
@@ -133,7 +136,17 @@ public class OkHttpEngineClients(
                     clientCertificate = hasClientCertificate(this.client),
                     pinner = this.client.certificatePinner,
                 ),
-            ).build()
+            ).addNetworkInterceptor { chain ->
+                // Found by the tag: another interceptor may have wrapped the body.
+                val polling = chain.request().tag(PollingRequest::class.java)
+                polling?.mayRepeat = false
+                try {
+                    chain.proceed(chain.request()).also { polling?.mayRepeat = it.code in REPEATABLE }
+                } catch (e: IOException) {
+                    polling?.mayRepeat = e.message == REFUSED_STREAM
+                    throw e
+                }
+            }.build()
 
     /** Both halves as [EngineClients], with OkHttp's public suffix list for the cookie jar. */
     public val clients: EngineClients get() = EngineClients(this, this, this)
@@ -160,10 +173,11 @@ public class OkHttpEngineClients(
         val okRequest =
             try {
                 val url = request.url.toHttpUrl()
-                val builder = Request.Builder().url(url).tag(PollingRequest::class.java, PollingRequest(request.redirectCookies))
+                val polling = PollingRequest(request.redirectCookies)
+                val builder = Request.Builder().url(url).tag(PollingRequest::class.java, polling)
                 for ((name, value) in request.headers) addHeader(builder, name, value)
                 if (request.method == "POST") {
-                    builder.post((request.body ?: "").toRequestBody(TEXT_PLAIN))
+                    builder.post(PacketBody((request.body ?: "").toRequestBody(TEXT_PLAIN), polling))
                 } else {
                     builder.get()
                 }
@@ -353,10 +367,34 @@ public class OkHttpEngineClients(
         secrets: List<String>,
     ): String = secrets.filter { it.isNotEmpty() }.fold(text) { result, secret -> result.replace(secret, REDACTED) }
 
+    /**
+     * The packets of one POST. A request whose pooled connection breaks may have reached the
+     * server, and OkHttp would silently send it again: the server would then handle the same
+     * events twice. The same goes for a 408 or 503 answer, which a proxy may give for a request it
+     * passed on. Only an answer that asks for the same request again (a 401 with an
+     * `Authenticator`, a redirect) allows another one, and an HTTP/2 server that refused the
+     * stream: that guarantees it did not process the request (RFC 9113, section 8.7).
+     */
+    private class PacketBody(
+        private val content: RequestBody,
+        private val polling: PollingRequest,
+    ) : RequestBody() {
+        override fun contentType(): MediaType? = content.contentType()
+
+        override fun contentLength(): Long = content.contentLength()
+
+        override fun isOneShot(): Boolean = !polling.mayRepeat || content.isOneShot()
+
+        override fun writeTo(sink: BufferedSink) = content.writeTo(sink)
+    }
+
     /** Marks a polling request; [cookies] rebuild its `Cookie` header on redirects. */
     private class PollingRequest(
         val cookies: EngineRedirectCookies?,
-    )
+    ) {
+        /** Whether the last answer allows sending the body of a POST again. */
+        @Volatile var mayRepeat = false
+    }
 
     /**
      * Follows the redirects of a polling request (at most [MAX_FOLLOW_UPS]) with the method and
@@ -373,8 +411,13 @@ public class OkHttpEngineClients(
         private val pinner: CertificatePinner,
     ) : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
-            val first = chain.request()
+            var first = chain.request()
             val polling = first.tag(PollingRequest::class.java)
+            // An interceptor of the application may have wrapped the body, which hides isOneShot().
+            val body = first.body
+            if (polling != null && body != null && body !is PacketBody) {
+                first = first.newBuilder().method(first.method, PacketBody(body, polling)).build()
+            }
             var response = chain.proceed(first)
             if (polling == null || !followRedirects) return response
             var followUps = 0
@@ -457,6 +500,9 @@ public class OkHttpEngineClients(
                 if (response.code != HTTP_TEMP_REDIRECT && response.code != HTTP_PERM_REDIRECT) {
                     return ProtocolException("redirect ${response.code} of a ${request.method} refused, it would drop the body: ${target.redact()}")
                 }
+                if (request.body?.isOneShot() == true) {
+                    return ProtocolException("redirect of a ${request.method} refused, an interceptor made its body readable only once: ${target.redact()}")
+                }
                 if (target.canonicalHost() != firstUrl.canonicalHost()) {
                     return ProtocolException("redirect of a ${request.method} body to another host refused: ${target.redact()}")
                 }
@@ -468,8 +514,9 @@ public class OkHttpEngineClients(
             }
             // From a pinned host, a host without a pin would silently lose pinning.
             val from = request.url
+            // Compared as OkHttp's pinner does: "host." is not covered by the pins of "host".
             val losesPins = pinner.findMatchingPins(from.host).isNotEmpty() && pinner.findMatchingPins(target.host).isEmpty()
-            if (target.canonicalHost() != from.canonicalHost() && losesPins) {
+            if (losesPins) {
                 return ProtocolException("redirect from a pinned host to a host without certificate pins refused: ${target.redact()}")
             }
             return null
@@ -629,6 +676,12 @@ public class OkHttpEngineClients(
         private val TEXT_PLAIN = "text/plain;charset=UTF-8".toMediaType()
 
         private const val REDACTED = "<redacted>"
+
+        /** Answers that ask for the same request again: authentication, another server, a redirect. */
+        private val REPEATABLE = setOf(401, 407, 421, 301, 302, 303, 307, 308)
+
+        /** OkHttp's message for a refused HTTP/2 stream, also one above the last stream of a GOAWAY. */
+        private const val REFUSED_STREAM = "stream was reset: REFUSED_STREAM"
 
         /** Precedes the quoted start of a URL without a scheme in OkHttp's message. */
         private const val NO_SCHEME_QUOTE = "no scheme was found for "

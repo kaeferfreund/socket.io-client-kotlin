@@ -1,6 +1,7 @@
 package io.github.kaeferfreund.socketio.engineio
 
 import io.github.kaeferfreund.socketio.engineio.parser.EngineIOData
+import io.github.kaeferfreund.socketio.engineio.parser.EngineIOPacket
 import io.github.kaeferfreund.socketio.engineio.parser.EngineIOPacketType
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
@@ -267,6 +268,35 @@ class EngineSocketTest {
             h.settle()
             assertEquals("websocket", engine.transport!!.name)
             assertEquals(1, created)
+            h.close()
+        }
+
+    @Test
+    fun aCustomTransportThatClosesWhileOpeningIsAFailedOne() =
+        runTest {
+            val h = engineHarness()
+            val closing =
+                EngineTransport.Factory { options ->
+                    object : EngineTransport(options) {
+                        override val name = "websocket"
+
+                        override fun doOpen() = onClose(null)
+
+                        override fun doClose() = Unit
+
+                        override fun write(packets: List<EngineIOPacket>) = Unit
+
+                        override fun uri() = "closing"
+                    }
+                }
+            val transports = listOf("websocket", "polling")
+            val fallback = h.engine(EngineOptions(transports = transports, tryAllTransports = true, transportFactories = mapOf("websocket" to closing)))
+            h.settle()
+            assertEquals(EngineState.OPEN, fallback.readyState)
+            assertEquals("polling", fallback.transport!!.name)
+            val alone = h.engine(EngineOptions(transports = listOf("websocket"), transportFactories = mapOf("websocket" to closing)))
+            h.settle()
+            assertEquals(EngineState.CLOSED, alone.readyState)
             h.close()
         }
 

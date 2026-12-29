@@ -57,6 +57,9 @@ public class EngineSocket(
     public val transports: List<String> get() = transportNames
 
     private val transportNames = ArrayList(options.transports)
+
+    /** The transport the current attempt opens. */
+    private var attempted = ""
     private val secure: Boolean
     public val hostname: String
     public val port: String
@@ -109,12 +112,13 @@ public class EngineSocket(
             executor.post { events.emit(EngineEvent.Error(EngineIOException("No transports available"))) }
             return
         }
-        val name =
+        attempted =
             if (options.rememberUpgrade && priorWebsocketSuccess.get() && WebSocketTransport.NAME in transportNames) {
                 WebSocketTransport.NAME
             } else {
                 transportNames[0]
             }
+        val name = attempted
         readyState = EngineState.OPENING
         val transport =
             try {
@@ -178,8 +182,10 @@ public class EngineSocket(
                 transport.events.on<TransportEvent.Drain, TransportEvent> { onDrain() },
                 transport.events.on<TransportEvent.Packet, TransportEvent> { onPacket(it.packet) },
                 transport.events.on<TransportEvent.Error, TransportEvent> { onError(it.error) },
-                transport.events.on<TransportEvent.Close, TransportEvent> { onClose(EngineCloseReason.TRANSPORT_CLOSE, it.details) },
+                transport.events.on<TransportEvent.Close, TransportEvent> { onTransportClose(it.details) },
             )
+        // A custom transport may already have failed inside open(), before anything listened.
+        if (transport.readyState == TransportState.CLOSED) executor.post { if (this.transport === transport) onTransportClose(null) }
     }
 
     private fun clearTransportListeners() {
@@ -412,8 +418,25 @@ public class EngineSocket(
         onClose(EngineCloseReason.TRANSPORT_CLOSE, CloseDetails("network connection lost"))
     }
 
+    private fun onTransportClose(details: CloseDetails?) {
+        if (readyState == EngineState.OPENING) {
+            // Closed instead of answered. JavaScript tries neither the next transport nor, after a
+            // remembered upgrade, the first one again.
+            priorWebsocketSuccess.set(false)
+            if (tryNextTransport()) return
+        }
+        onClose(EngineCloseReason.TRANSPORT_CLOSE, details)
+    }
+
     private fun onError(error: EngineIOException) {
         priorWebsocketSuccess.set(false)
+        if (tryNextTransport()) return
+        events.emit(EngineEvent.Error(error))
+        onClose(EngineCloseReason.TRANSPORT_ERROR, error)
+    }
+
+    /** With `tryAllTransports`: gives up the transport that failed to open and starts with the next one. */
+    private fun tryNextTransport(): Boolean {
         if (options.tryAllTransports && transportNames.size > 1 && readyState == EngineState.OPENING) {
             // JavaScript only drops the failed transport's listeners. It can already be open here
             // (a handshake this client rejects arrives on an open polling transport) and would
@@ -422,12 +445,13 @@ public class EngineSocket(
             clearTransportListeners()
             transport = null
             failed?.close()
-            transportNames.removeAt(0)
+            // JavaScript drops the first name, which is another transport when `rememberUpgrade`
+            // started with WebSocket: that one is then tried twice and the other never.
+            transportNames.remove(attempted)
             open()
-            return
+            return true
         }
-        events.emit(EngineEvent.Error(error))
-        onClose(EngineCloseReason.TRANSPORT_ERROR, error)
+        return false
     }
 
     private fun onClose(

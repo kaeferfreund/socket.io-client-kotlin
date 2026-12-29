@@ -97,6 +97,9 @@ public class PollingTransport(
     private fun onPayload(data: String) {
         // EngineIOParser.decodePayload, one packet at a time: a body of many tiny packets is
         // never expanded into packet objects all at once (JavaScript decodes the whole list).
+        // Each packet is also handled completely before the next one. JavaScript handles the
+        // messages of a body only after all of it was read: a close packet behind an event then ends
+        // the session first, and an event behind one whose listener reconnects reaches the new session.
         var start = 0
         while (true) {
             val end = data.indexOf(EngineIOParser.SEPARATOR, start).let { if (it < 0) data.length else it }
@@ -104,6 +107,10 @@ public class PollingTransport(
             onPayloadPacket(packet)
             if (packet.type == EngineIOPacketType.ERROR || end == data.length) break
             start = end + 1
+            // Not after the last packet: that one is handled once this poll is complete, as in
+            // JavaScript. An upgrade waiting for the poll then finishes before listeners run.
+            executor.runMicrotasks()
+            if (readyState == TransportState.CLOSED) break
         }
         if (readyState != TransportState.CLOSED) {
             polling = false
@@ -263,7 +270,9 @@ public class PollingTransport(
                     // Stored the moment the response arrives (the jar is thread-safe), for the URL that
                     // sent it: the last redirect target. Redirect responses stored theirs on the way.
                     jar?.parseCookies(response.headerValues("set-cookie"), redirectCookies.finalUrl)
-                    executor.execute {
+                    // Always queued: a client that answers inside execute() would otherwise report
+                    // before the engine listens to this transport.
+                    executor.post {
                         // 1223 is IE's mangled 204; kept for fidelity with the JavaScript check.
                         if (response.status == 200 || response.status == 1223) {
                             onResult(Result.success(response.body))
@@ -274,7 +283,7 @@ public class PollingTransport(
                 }
 
                 override fun onFailure(error: Throwable) {
-                    executor.execute { onResult(Result.failure(error)) }
+                    executor.post { onResult(Result.failure(error)) }
                 }
             }
         return try {

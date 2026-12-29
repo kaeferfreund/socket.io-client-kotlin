@@ -17,6 +17,30 @@ import java.lang.management.ManagementFactory
  */
 class SocketIOResourceBoundsTest {
     @Test
+    fun deeplyNestedBinaryPacketsNeedNoStack() {
+        // Placeholders are filled in, and binaries taken out, on the thread that receives and sends.
+        var failure: Throwable? = null
+        val work =
+            Runnable {
+                val depth = 100_000
+                val marker = "{\"_placeholder\":true,\"num\":0}"
+                val header = "51-[\"e\"," + "[{\"k\":".repeat(depth) + marker + "}]".repeat(depth) + "]"
+                val decoder = SocketIODecoder()
+                decoder.add(header)
+                val packet = decoder.add(byteArrayOf(1, 2))!!
+                val frames = SocketIOEncoder().encode(packet)
+                assertEquals(header, (frames[0] as EngineIOData.Text).value)
+                assertArrayEquals(byteArrayOf(1, 2), (frames[1] as EngineIOData.Binary).bytes)
+                assertEquals(packet.data, SocketIOValue.of(packet.data!!.toKotlin()))
+            }
+        Thread(null, work, "small stack", 256 * 1024L)
+            .apply { setUncaughtExceptionHandler { _, e -> failure = e } }
+            .apply { start() }
+            .join()
+        failure?.let { throw it }
+    }
+
+    @Test
     fun anAttachmentOverTheByteLimitIsRejectedWithoutBeingCopied() {
         val input = ByteArray(BIG)
         for (frame in listOf<(SocketIODecoder) -> Unit>({ it.add(input) }, { it.add(EngineIOData.Binary.wrap(input)) })) {

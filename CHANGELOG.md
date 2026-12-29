@@ -6,9 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## 18.0.0 — 2026-12-29
 
-Security and maintenance release. For most apps the upgrade is only the new
-version number: the public API is the same as in 17.2.0, and events, connections
-and acknowledgements behave as before.
+A reliability release. A full review of the library found cases in which a
+connection did not come back, an event was sent twice, or a call never returned; all
+of them are fixed. Large send buffers and coordinates are also much faster.
+
+For most apps the upgrade is only the new version number: the public API is the same
+as in 17.2.0.
 
 **Check before you upgrade:** apps that use `socketio-serialization` need Kotlin
 2.3 or newer.
@@ -22,15 +25,104 @@ and acknowledgements behave as before.
 
 ### Security
 
+- **Certificate pins also hold for a host name with a trailing dot.** A pinned server
+  could redirect polling to `host.`, for which OkHttp finds no pins. Such a redirect is
+  now refused.
 - OkHttp 5.5.1 (from 5.5.0) blocks eight compromised eMudhra intermediate
   certificates. This protects JVMs and Android devices without Google Play
   Services; devices with Play Services received the block from Google.
 
 ### Fixed
 
+**Connections come back**
+
+- After a network change while the connection was still opening, the client waited for
+  the connect timeout. It now tries again at once.
+- `manager.open()` during a reconnection delay switched automatic
+  reconnection off for good. It now connects at once and keeps reconnecting.
+- Calling `connect()` twice in quick succession, or right after `manager.socket()`,
+  created two sessions on the server and could leave a socket that looked connected
+  but no longer received anything. Only one CONNECT is sent now.
+- After a `disconnect()` before the server had answered, the next `connect()` could end
+  up in the old session, for example that of the previous user. The old session is now
+  ended first.
+- With `rememberUpgrade` and `tryAllTransports`, a failing WebSocket did not fall back
+  to polling. This includes a WebSocket that is closed before the handshake.
+- `socket.state` follows every attempt: it no longer stays at `Connecting` after a
+  failed attempt, a refusal or a failed auth provider.
+- `manager.open { … }` always reports an outcome, also when the connection is already
+  open or is closed while opening.
+
+**Events arrive once, in order and in the right session**
+
+- A polling POST whose connection broke, or that was answered with 408 or 503, could
+  be sent twice, because OkHttp repeats such requests. The server then handled the same events twice.
+- With `retries`, an emit after standby or in a `connect` listener could be sent twice.
+- A listener that disconnected and reconnected could receive an event of the old
+  session in the new one, or lose the new one when the server ended the old session.
+- With a `callbackDispatcher` that has several threads, or that runs some callbacks in
+  place, listeners could run out of order.
+- A `Flow` collector on `Dispatchers.Unconfined` that disconnected or closed the client
+  could leave a connection open or an emit without an answer.
+- With `dispatcher = Dispatchers.Main.immediate`, queued work could run in the middle of
+  the running step.
+- An acknowledgement stays usable when `ack.send` rejects one of its arguments.
+- The outgoing interceptor now reports `onBuffered` and `onDropped` with `retries` too.
+
+**Nothing hangs or stays behind**
+
+- The first value parsed in a process could crash the client if it was `true` or
+  `false`, or block two threads that started at the same time.
+- After `manager.close()`, an `emitWithAck` could wait forever and a new connection
+  could still open.
+- A setup block or plugin that throws no longer leaves a running manager, a connected
+  socket or a network callback behind. This also applies to `SocketIO.io`.
+- An auth provider is cancelled when its connection ends.
+- Removing listeners from several threads could remove the wrong one or throw.
+
+**Values and cookies**
+
+- Large negative integers such as `-9223372036854775807` keep their exact value.
+- `java.sql.Date` and `java.sql.Time` can be sent.
+- Cookie dates in the two old HTTP formats (`Sunday, 06-Nov-94 …`, `Sun Nov  6 …`) are
+  understood, so a server can delete a cookie with them. A date that does not exist
+  (31 February) is ignored.
+
+**Android**
+
+- The client works on Android 11 devices that refuse the network callback with a
+  `SecurityException`. Before, creating the manager crashed.
+- Cancelling the background policy on another thread stops it at once.
+- `SavedSocketConfig` keeps a query parameter or header named `socketio.order`.
+- Every trace section that begins also ends.
 - `tracing = true` now also records sections on Android 8 and 9. Before, they were
   missing in Perfetto unless another part of the app had called
   `androidx.tracing.Trace.isEnabled()`.
+
+### Faster
+
+Four cases that got slow with large amounts of data. Everyday small events take as
+long as before.
+
+| Case | 17.2.0 | 18.0.0 |
+| --- | ---: | ---: |
+| Cancel 32,000 `emitWithAck` calls waiting offline | 1.5 s | 10 ms |
+| 32,000 waiting emits reach their timeout | 1.4 s | 26 ms |
+| Write 100,000 coordinates with 6 decimals | 101 ms | 5 ms |
+| Receive an event while 10,000 listeners wait for other events | 14 µs | 0.5 µs |
+
+In addition, a large text message that waits for room in the WebSocket queue is
+encoded once instead of again and again: with 8 MB waiting, the processor load of the
+client thread falls from 30 % to below 1 %. Measured on an Apple silicon Mac with
+Java 21.
+
+### Changed behaviour
+
+Some of the fixes above differ from the JavaScript client on purpose, because it has
+the same problem, for example opening during a reconnection delay, a second CONNECT,
+events of an old session, and `retries` after standby. The
+[compatibility guide](Documentation/Guides/Compatibility.md#reconnection-and-delivery)
+lists the differences.
 
 ### Dependencies
 

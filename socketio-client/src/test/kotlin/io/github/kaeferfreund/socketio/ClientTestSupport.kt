@@ -17,6 +17,7 @@ internal class ClientHarness(
 
     fun manager(
         setup: (SocketManager.() -> Unit)? = null,
+        uri: String = "http://fake.test",
         block: SocketManagerOptions.Builder.() -> Unit = {},
     ): SocketManager {
         val options =
@@ -27,7 +28,7 @@ internal class ClientHarness(
                 random = Random(42)
                 block()
             }
-        return SocketManager("http://fake.test", options, setup).also { managers.add(it) }
+        return SocketManager(uri, options, setup).also { managers.add(it) }
     }
 
     /** Runs everything due at the current virtual time. */

@@ -206,7 +206,9 @@ serial executor per manager.
   changes to your objects never leak into the packet, and an unsupported argument
   throws immediately.
 - `suspend` functions (`emitWithAck`) resume in the caller's coroutine context.
-- `Flow` collectors run in the collecting coroutine's context.
+- `Flow` collectors run in the collecting coroutine's context. What a collector on
+  `Dispatchers.Unconfined` asks the client to do starts right after the step that
+  changed the flow.
 - An exception thrown by a listener never corrupts protocol state; it is passed to
   `listenerErrorHandler` (default: logged).
 

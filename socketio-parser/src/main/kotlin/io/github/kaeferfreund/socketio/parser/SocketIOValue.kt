@@ -211,18 +211,28 @@ public sealed class SocketIOValue {
      */
     public fun toKotlin(): Any? = toKotlinValue(this)
 
+    /** Holds the shared empty containers outside this class's own initialization. */
+    private object Empty {
+        val OBJECT = Object(emptyMap())
+        val ARRAY = Array(emptyList())
+    }
+
     public companion object {
+        // Computed, never stored: a subclass initializes this class first, so a field that needs a
+        // subclass here would read it before it exists (or deadlock with another thread doing the
+        // same the other way round).
+
         /** `true` */
-        public val TRUE: SocketIOValue = Bool.TRUE
+        public val TRUE: SocketIOValue get() = Bool.TRUE
 
         /** `false` */
-        public val FALSE: SocketIOValue = Bool.FALSE
+        public val FALSE: SocketIOValue get() = Bool.FALSE
 
         /** An empty object. */
-        public val EMPTY_OBJECT: Object = Object(emptyMap())
+        public val EMPTY_OBJECT: Object get() = Empty.OBJECT
 
         /** An empty array. */
-        public val EMPTY_ARRAY: Array = Array(emptyList())
+        public val EMPTY_ARRAY: Array get() = Empty.ARRAY
 
         /**
          * Converts a Kotlin/Java value into a [SocketIOValue]:
@@ -522,7 +532,8 @@ internal object ValueConverter {
                 SocketIOValue.Binary.wrap(copy)
             }
 
-            is Date -> SocketIOValue.Text(ISO_INSTANT.format(value.toInstant()))
+            // Not toInstant(): java.sql.Date and java.sql.Time do not support it.
+            is Date -> SocketIOValue.Text(ISO_INSTANT.format(Instant.ofEpochMilli(value.time)))
 
             is Instant -> SocketIOValue.Text(ISO_INSTANT.format(value))
 

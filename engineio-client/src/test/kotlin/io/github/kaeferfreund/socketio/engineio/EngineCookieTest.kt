@@ -135,4 +135,37 @@ class EngineCookieTest {
             assertEquals("*/*", post.header("Accept"))
             h.close()
         }
+
+    // RFC 6265 5.1.1: a server that deletes a cookie with one of these must not leave it alive forever.
+    @Test
+    fun readsTheObsoleteDateFormats() {
+        val november = Instant.parse("1994-11-06T08:49:37Z")
+        for (date in listOf(
+            "Sun, 06 Nov 1994 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun, 06-Nov-94 08:49:37 GMT",
+            "Sun, 06-Nov-1994 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+            "Sun Nov 16 08:49:37 1994",
+        )) {
+            val expected = if ("16" in date) november.plusSeconds(10L * 24 * 60 * 60) else november
+            assertEquals(expected, EngineCookie.parse("a=b; Expires=$date")!!.expires, date)
+        }
+        assertEquals(Instant.EPOCH, EngineCookie.parse("a=b; expires=Thu, 01-Jan-70 00:00:00 GMT")!!.expires)
+        assertEquals(Instant.parse("2069-01-01T00:00:00Z"), EngineCookie.parse("a=b; expires=Tue, 01-Jan-69 00:00:00 GMT")!!.expires)
+        for (invalid in listOf(
+            "soon",
+            "",
+            "Sun, 06 Nov 1994",
+            "Sun, 31 Feb 1994 08:49:37 GMT x",
+            "06 Nov 1994 25:00:00",
+            "Tue, 31 Feb 2023 08:49:37 GMT",
+            "Tue, 06 Nov 1500 08:49:37 GMT",
+            "Nov 6 1500 08:49:37",
+        )) {
+            assertEquals(null, EngineCookie.parse("a=b; Expires=$invalid")!!.expires, invalid)
+            // It is ignored, so a valid one before it still counts.
+            assertEquals(november, EngineCookie.parse("a=b; Expires=Sun, 06 Nov 1994 08:49:37 GMT; Expires=$invalid")!!.expires, invalid)
+        }
+    }
 }

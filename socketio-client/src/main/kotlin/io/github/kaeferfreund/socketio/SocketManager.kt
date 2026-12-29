@@ -1,6 +1,7 @@
 package io.github.kaeferfreund.socketio
 
 import io.github.kaeferfreund.socketio.engineio.Cancellable
+import io.github.kaeferfreund.socketio.engineio.CloseDetails
 import io.github.kaeferfreund.socketio.engineio.EngineEvent
 import io.github.kaeferfreund.socketio.engineio.EngineIOException
 import io.github.kaeferfreund.socketio.engineio.EngineSocket
@@ -16,8 +17,11 @@ import io.github.kaeferfreund.socketio.engineio.parser.EngineIOPacketOptions
 import io.github.kaeferfreund.socketio.parser.SocketIODecoder
 import io.github.kaeferfreund.socketio.parser.SocketIOEncoder
 import io.github.kaeferfreund.socketio.parser.SocketIOPacket
+import io.github.kaeferfreund.socketio.parser.SocketIOPacketType
 import io.github.kaeferfreund.socketio.parser.SocketIOParseException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +31,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -118,9 +124,54 @@ public class SocketManager(
      * not a child of the executor's scope, so callbacks queued while [close] runs still
      * arrive after the executor stopped.
      */
-    private val callbackScope: CoroutineScope? = options.callbackDispatcher?.let { CoroutineScope(SupervisorJob() + it) }
+    private val callbackScope: CoroutineScope? = options.callbackDispatcher?.let { CoroutineScope(SupervisorJob() + serial(it)) }
+
+    /**
+     * [dispatcher] running one callback at a time, in order, also when it has several threads.
+     * One that runs callbacks in place (`Unconfined`, the main thread itself) already does.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun serial(dispatcher: CoroutineDispatcher): CoroutineDispatcher =
+        object : CoroutineDispatcher() {
+            // Not every dispatcher that runs in place supports it.
+            private val limited by lazy { dispatcher.limitedParallelism(1) }
+
+            /** Callbacks dispatched and not finished; one that could run in place must not overtake them. */
+            private val waiting = AtomicInteger()
+
+            // Asked for every callback: the answer depends on the calling thread.
+            override fun isDispatchNeeded(context: CoroutineContext): Boolean = waiting.get() > 0 || dispatcher.isDispatchNeeded(context)
+
+            override fun dispatch(
+                context: CoroutineContext,
+                block: Runnable,
+            ) {
+                waiting.incrementAndGet()
+                limited.dispatch(context) {
+                    try {
+                        block.run()
+                    } finally {
+                        waiting.decrementAndGet()
+                    }
+                }
+            }
+        }
 
     @Volatile private var closed = false
+
+    /**
+     * Set when the work of [close] starts. The executor keeps running until the last packets are
+     * sent; anything that would connect or emit meanwhile is refused. Executor only.
+     */
+    internal var terminated = false
+        private set
+
+    /** Namespaces that had a session on the current connection, and those that gave up an unanswered CONNECT. Executor only. */
+    private val pastSessions = HashSet<String>()
+    private val givenUpConnects = HashSet<String>()
+
+    /** Callbacks of [open] waiting for the attempt in progress. */
+    private val openCallbacks = ArrayList<(Throwable?) -> Unit>()
 
     /** Whether [close] was called. */
     internal val isClosed: Boolean get() = closed
@@ -141,10 +192,19 @@ public class SocketManager(
             pausedView = value
         }
 
-    private val pluginHandles: List<Cancellable> = options.plugins.map { it.attach(this) }
+    private val pluginHandles = ArrayList<Cancellable>()
 
     init {
-        setup?.invoke(this)
+        try {
+            for (plugin in options.plugins) pluginHandles += plugin.attach(this)
+            setup?.invoke(this)
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: Throwable,
+        ) {
+            // The caller never gets this manager: nothing it registered may stay behind.
+            close()
+            throw e
+        }
         if (options.autoConnect) open()
     }
 
@@ -153,7 +213,15 @@ public class SocketManager(
         get() = reconnectionEnabled
         set(value) {
             reconnectionEnabled = value
-            executor.execute { if (!value) skipReconnect = true }
+            executor.execute {
+                if (value) {
+                    // JavaScript keeps skipping until the next open(), also for the connection in use.
+                    if (readyState != ManagerState.CLOSED) skipReconnect = false
+                } else {
+                    skipReconnect = true
+                    if (readyState == ManagerState.CLOSED) endReconnectCycle()
+                }
+            }
         }
 
     /** Maximum reconnection attempts (`reconnectionAttempts()`). */
@@ -256,16 +324,34 @@ public class SocketManager(
     ): Socket? {
         var created = false
         val socket =
-            nsps.computeIfAbsent(nsp) {
-                created = true
-                Socket(this, nsp, options)
-            }
+            nsps.compute(nsp) { _, existing ->
+                if (existing != null && reuse) existing.shared = true
+                created = existing == null
+                existing ?: Socket(this, nsp, options)
+            }!!
         if (!created && !reuse) return null
-        if (created) setup?.invoke(socket)
         if (created) {
+            try {
+                setup?.invoke(socket)
+            } catch (
+                @Suppress("TooGenericExceptionCaught") e: Throwable,
+            ) {
+                // The caller never gets this socket: a later call creates a new one. Unless another
+                // caller already has it, for whom it must keep working.
+                val kept = nsps.computeIfPresent(nsp) { _, current -> current.takeIf { it !== socket || it.shared } }
+                if (kept === socket) {
+                    socket.setupDone = true
+                    if (this.options.autoConnect) socket.connect()
+                } else {
+                    socket.discard()
+                }
+                throw e
+            }
+            socket.setupDone = true
             if (this.options.autoConnect) socket.connect()
         } else if (this.options.autoConnect) {
-            executor.execute { if (!socket.isActive) socket.connectOnExecutor() }
+            // Not while another thread is still in setup: it connects the socket afterwards.
+            executor.execute { if (socket.setupDone && !socket.isActive) socket.connectOnExecutor() }
         }
         return socket
     }
@@ -273,9 +359,12 @@ public class SocketManager(
     /** The sockets created so far, by namespace. */
     public val sockets: Map<String, Socket> get() = HashMap(nsps)
 
-    /** Opens the connection if it is not open or opening (`manager.open()`). */
+    /**
+     * Opens the connection if it is not open or opening (`manager.open()`). While the manager
+     * waits for its next reconnection attempt, this connects now and starts the backoff over.
+     */
     public fun open(): SocketManager {
-        executor.execute { openOnExecutor(null) }
+        executor.execute { openByCaller(null) }
         return this
     }
 
@@ -284,12 +373,15 @@ public class SocketManager(
 
     /**
      * Opens the connection and reports the outcome once: `null` on success,
-     * the error otherwise. No automatic reconnection follows a failure of this
-     * attempt, as with `manager.open(callback)` in JavaScript.
+     * the error otherwise, also when the connection is closed before it opened.
+     * Already open reports success at once; while opening, the outcome of the
+     * attempt in progress is reported (JavaScript never calls back in either
+     * case). No automatic reconnection follows a failure of an attempt started
+     * here; a connection that opened reconnects as usual when it is lost. Both as with `manager.open(callback)` in JavaScript.
      */
     public fun open(callback: (Throwable?) -> Unit): SocketManager {
         executor.execute(
-            { openOnExecutor { error -> deliver { callback(error) } } },
+            { openByCaller { error -> deliver { callback(error) } } },
             onRejected = { deliver { callback(IllegalStateException("the manager is closed")) } },
         )
         return this
@@ -345,8 +437,10 @@ public class SocketManager(
     override fun close() {
         closed = true
         SocketIO.forget(this)
-        pluginHandles.forEach(Cancellable::cancel)
+        // One that throws must not keep the others, or the connection, alive.
+        for (handle in pluginHandles) guarded(handle::cancel)
         executor.execute {
+            terminated = true
             for (socket in nsps.values) socket.disconnectOnExecutor()
             closeOnExecutor()
             for (socket in nsps.values) socket.failPendingOnClose()
@@ -421,8 +515,43 @@ public class SocketManager(
 
     // ---- Protocol (executor only) ----------------------------------------------------------------
 
+    /** `open()` called by the application; [callback] gets the outcome exactly once. */
+    private fun openByCaller(callback: ((Throwable?) -> Unit)?) {
+        if (callback != null) {
+            when {
+                terminated -> return callback(IllegalStateException("the manager is closed"))
+                readyState == ManagerState.OPEN -> return callback(null)
+                readyState == ManagerState.CLOSED && paused -> return callback(IllegalStateException("the manager is paused"))
+                else -> openCallbacks += callback
+            }
+        }
+        if (readyState != ManagerState.CLOSED || paused) return
+        // JavaScript connects as well but stays in the interrupted cycle, without a timer: neither
+        // a failure of this attempt nor a later loss of the connection is ever followed by another one.
+        endReconnectCycle()
+        openOnExecutor(if (callback == null) null else { _ -> })
+    }
+
+    /** Gives up the reconnection attempt that is waiting for its delay or for the network. */
+    private fun endReconnectCycle() {
+        if (!reconnecting) return
+        reconnecting = false
+        reconnectWaitingForNetwork = false
+        reconnectTimer?.let {
+            it.cancel()
+            subs.remove(it)
+        }
+        reconnectTimer = null
+        backoff.reset()
+    }
+
+    private fun takeOpenCallbacks(): List<(Throwable?) -> Unit> {
+        if (openCallbacks.isEmpty()) return emptyList()
+        return ArrayList(openCallbacks).also { openCallbacks.clear() }
+    }
+
     internal fun openOnExecutor(fn: ((Throwable?) -> Unit)?) {
-        if (readyState == ManagerState.OPENING || readyState == ManagerState.OPEN) return
+        if (terminated || readyState == ManagerState.OPENING || readyState == ManagerState.OPEN) return
         if (paused) {
             fn?.invoke(IllegalStateException("the manager is paused"))
             return
@@ -430,10 +559,21 @@ public class SocketManager(
         // The previous engine was closed when its connection ended; if it is still closing, it
         // is bounded before the reference to it is replaced.
         engine?.let(::retire)
-        val socket = EngineSocket(uri, options.engine, executor)
+        val socket =
+            try {
+                EngineSocket(uri, options.engine, executor)
+            } catch (e: IllegalArgumentException) {
+                // A URL no connection can be made for: every attempt would fail like this one.
+                val callbacks = takeOpenCallbacks()
+                emit(ManagerEvent.Error(e))
+                fn?.invoke(e)
+                callbacks.forEach { it(e) }
+                return
+            }
         engine = socket
         readyState = ManagerState.OPENING
         skipReconnect = false
+        for (nsp in nsps.values) nsp.publishAttempt(running = true)
         val traceCookie = socket.hashCode()
         options.tracer?.beginAsyncSection(TRACE_CONNECT, traceCookie)
         var traceOpen = true
@@ -444,21 +584,31 @@ public class SocketManager(
             }
         }
 
+        // Whatever ends the attempt goes through cleanup().
+        subs.add(Cancellable(endTrace))
+
         val openSub =
             socket.events.on<EngineEvent.Open, EngineEvent> {
-                endTrace()
+                val callbacks = takeOpenCallbacks()
                 onopen()
-                fn?.invoke(null)
+                // A listener of "open" may have closed the connection again.
+                val error = if (engine === socket && readyState == ManagerState.OPEN) null else closedWhileOpening(null)
+                if (error == null || (reconnecting && readyState == ManagerState.CLOSED)) fn?.invoke(error)
+                callbacks.forEach { it(null) }
             }
         lateinit var onError: (Throwable) -> Unit
         onError = { err ->
-            endTrace()
+            val callbacks = takeOpenCallbacks()
             cleanup()
             readyState = ManagerState.CLOSED
             emit(ManagerEvent.Error(err))
             if (fn != null) fn(err) else maybeReconnectOnOpen()
+            callbacks.forEach { it(err) }
         }
         val errorSub = socket.events.on<EngineEvent.Error, EngineEvent> { onError(it.error) }
+        // The engine can also end without an error before it opens: the network was lost, or the
+        // server closed at once. JavaScript misses that and waits for the timeout, if there is one.
+        val closeSub = socket.events.on<EngineEvent.Close, EngineEvent> { onError(closedWhileOpening(it)) }
         connectTimeout?.let { timeout ->
             val timer =
                 executor.schedule(timeout) {
@@ -471,7 +621,13 @@ public class SocketManager(
         }
         subs.add(openSub)
         subs.add(errorSub)
+        subs.add(closeSub)
         socket.open()
+    }
+
+    private fun closedWhileOpening(event: EngineEvent.Close?): EngineIOException {
+        val details = event?.let { (it.description as? CloseDetails)?.description ?: it.reason }
+        return EngineIOException("the connection closed before it opened" + if (details != null) ": $details" else "")
     }
 
     private fun maybeReconnectOnOpen() {
@@ -482,7 +638,13 @@ public class SocketManager(
         cleanup()
         readyState = ManagerState.OPEN
         val socket = engine!!
-        transportFlow.value = socket.transport?.name
+        var tracingUpgrade = false
+        val endUpgradeTrace = {
+            if (tracingUpgrade) {
+                tracingUpgrade = false
+                options.tracer?.endAsyncSection(TRACE_UPGRADE, socket.hashCode())
+            }
+        }
         // Subscribed before "open" is emitted (JavaScript subscribes after), so an open
         // listener that closes the connection synchronously is still noticed.
         subs +=
@@ -494,12 +656,18 @@ public class SocketManager(
                     onclose(DisconnectReason.fromWireValue(it.reason) ?: DisconnectReason.TRANSPORT_CLOSE, it.description)
                 },
                 socket.events.on<EngineEvent.Upgrade, EngineEvent> {
-                    transportFlow.value = it.transport.name
-                    options.tracer?.endAsyncSection(TRACE_UPGRADE, socket.hashCode())
+                    executor.publish(transportFlow, it.transport.name)
+                    endUpgradeTrace()
                 },
-                socket.events.on<EngineEvent.Upgrading, EngineEvent> { options.tracer?.beginAsyncSection(TRACE_UPGRADE, socket.hashCode()) },
-                socket.events.on<EngineEvent.UpgradeError, EngineEvent> { options.tracer?.endAsyncSection(TRACE_UPGRADE, socket.hashCode()) },
+                socket.events.on<EngineEvent.Upgrading, EngineEvent> {
+                    tracingUpgrade = true
+                    options.tracer?.beginAsyncSection(TRACE_UPGRADE, socket.hashCode())
+                },
+                socket.events.on<EngineEvent.UpgradeError, EngineEvent> { endUpgradeTrace() },
+                // The connection may end while the upgrade is still running.
+                Cancellable(endUpgradeTrace),
             )
+        executor.publish(transportFlow, socket.transport?.name)
         emit(ManagerEvent.Open)
     }
 
@@ -531,7 +699,38 @@ public class SocketManager(
     private fun ondecoded(packet: SocketIOPacket) {
         // nextTick, as in JavaScript: the packet is handled right after the current transport
         // callback, before a close event that was already queued behind it.
-        executor.nextTick { emit(ManagerEvent.Packet(packet)) }
+        executor.nextTick { if (packet.nsp in givenUpConnects) onGivenUpSession(packet) else emit(ManagerEvent.Packet(packet)) }
+    }
+
+    /**
+     * [nsp] no longer waits for the answer to the CONNECT it sent. JavaScript takes that answer for
+     * the next CONNECT: after `disconnect()`, a new `auth` and `connect()`, the socket would use the
+     * session of the old credentials.
+     */
+    internal fun giveUpConnect(nsp: String) {
+        if (readyState == ManagerState.OPEN) givenUpConnects += nsp
+    }
+
+    /** Whether a CONNECT for [nsp] can be sent now; one that was given up is answered first. */
+    internal fun acceptsConnect(nsp: String): Boolean = readyState == ManagerState.OPEN && nsp !in givenUpConnects
+
+    internal fun rememberSession(nsp: String) {
+        pastSessions += nsp
+    }
+
+    /** Whether [nsp] already had a session on this connection, whose last events may still arrive. */
+    internal fun hadSession(nsp: String): Boolean = nsp in pastSessions
+
+    /** Ends the session of a CONNECT that was given up before its answer, then lets the next one start. */
+    private fun onGivenUpSession(packet: SocketIOPacket) {
+        emitToApplication(ManagerEvent.Packet(packet))
+        val accepted = packet.type == SocketIOPacketType.CONNECT
+        if (!accepted && packet.type != SocketIOPacketType.CONNECT_ERROR) return
+        // A listener called above may have closed the connection.
+        if (!givenUpConnects.remove(packet.nsp)) return
+        rememberSession(packet.nsp)
+        if (accepted) packet(SocketIOPacket(SocketIOPacketType.DISCONNECT, packet.nsp), compress = true)
+        nsps[packet.nsp]?.onopen()
     }
 
     /** The current reconnection attempt number, `0` outside reconnection. */
@@ -566,6 +765,8 @@ public class SocketManager(
         reconstructionTimer?.cancel()
         reconstructionTimer = null
         decoder.destroy()
+        pastSessions.clear()
+        givenUpConnects.clear()
     }
 
     /** `_close()`: stop reconnecting and close with `"forced close"`. */
@@ -581,6 +782,7 @@ public class SocketManager(
         description: Any?,
     ) {
         val wasClosed = readyState == ManagerState.CLOSED
+        val callbacks = takeOpenCallbacks()
         cleanup()
         engine?.let {
             it.close()
@@ -588,16 +790,27 @@ public class SocketManager(
         }
         backoff.reset()
         readyState = ManagerState.CLOSED
-        transportFlow.value = null
+        executor.publish(transportFlow, null)
         // JavaScript emits "close" again when an already closed manager is closed
         // (for example `disconnect()` while waiting to reconnect); one close per
         // connection is emitted here.
         if (!wasClosed) emit(ManagerEvent.Close(reason, DisconnectDetails.from(description)))
+        if (callbacks.isNotEmpty()) {
+            val error = closedWhileOpening(null)
+            callbacks.forEach { it(error) }
+        }
         if (reconnectionEnabled && !skipReconnect) reconnect()
     }
 
     private fun reconnect() {
-        if (reconnecting || skipReconnect) return
+        // A listener told about the failure may have opened the connection again already; a second
+        // attempt beside it would end like in openByCaller.
+        if (reconnecting || readyState != ManagerState.CLOSED) return
+        if (skipReconnect) {
+            // Turned off during this attempt: a later open() starts with the first delay again.
+            backoff.reset()
+            return
+        }
         if (backoff.attempts >= reconnectionAttemptsLimit) {
             backoff.reset()
             emit(ManagerEvent.ReconnectFailed)
@@ -621,6 +834,7 @@ public class SocketManager(
         }
         reconnectWaitingForNetwork = false
         emit(ManagerEvent.ReconnectAttempt(backoff.attempts))
+        // A listener may have stopped the attempt that was just announced.
         if (skipReconnect) return
         openOnExecutor { err ->
             if (err != null) {
@@ -775,6 +989,6 @@ internal class CallbackListeners<E : Any> {
     fun <T : E> listeners(type: Class<T>): List<(T) -> Unit> = entries.filter { it.type == type }.map { it.listener as (T) -> Unit }
 
     fun removeAll(type: Class<out E>?) {
-        if (type == null) entries.clear() else entries.removeAll { it.type == type }
+        if (type == null) entries.clear() else entries.removeIf { it.type == type }
     }
 }

@@ -28,7 +28,9 @@ public class SavedSocketConfig(
             putString(KEY_PATH, path)
             putStringArrayList(KEY_TRANSPORTS, ArrayList(transports))
             putBundle(KEY_QUERY, query.toBundle())
+            putStringArrayList(KEY_QUERY_ORDER, ArrayList(query.keys))
             putBundle(KEY_HEADERS, extraHeaders.toBundle())
+            putStringArrayList(KEY_HEADERS_ORDER, ArrayList(extraHeaders.keys))
             putStringArrayList(KEY_NAMESPACES, ArrayList(namespaces))
         }
 
@@ -45,7 +47,9 @@ public class SavedSocketConfig(
         private const val KEY_PATH = "socketio.path"
         private const val KEY_TRANSPORTS = "socketio.transports"
         private const val KEY_QUERY = "socketio.query"
+        private const val KEY_QUERY_ORDER = "socketio.query.order"
         private const val KEY_HEADERS = "socketio.headers"
+        private const val KEY_HEADERS_ORDER = "socketio.headers.order"
         private const val KEY_NAMESPACES = "socketio.namespaces"
 
         /** Reads a configuration written by [toBundle], or `null` if [bundle] holds none. */
@@ -56,25 +60,25 @@ public class SavedSocketConfig(
                 uri = uri,
                 path = bundle.getString(KEY_PATH) ?: "/socket.io",
                 transports = bundle.getStringArrayList(KEY_TRANSPORTS) ?: listOf(Transport.POLLING, Transport.WEBSOCKET),
-                query = bundle.getBundle(KEY_QUERY).toMap(),
-                extraHeaders = bundle.getBundle(KEY_HEADERS).toMap(),
+                query = bundle.getBundle(KEY_QUERY).toMap(bundle.getStringArrayList(KEY_QUERY_ORDER)),
+                extraHeaders = bundle.getBundle(KEY_HEADERS).toMap(bundle.getStringArrayList(KEY_HEADERS_ORDER)),
                 namespaces = bundle.getStringArrayList(KEY_NAMESPACES) ?: listOf("/"),
             )
         }
 
-        private const val KEY_ORDER = "socketio.order"
+        /** Where versions before 18 kept the order, among the entries themselves. */
+        private const val KEY_LEGACY_ORDER = "socketio.order"
 
-        /** Keeps insertion order, which a bundle's key set does not. */
         private fun Map<String, String>.toBundle(): Bundle =
             Bundle().also { bundle ->
                 forEach { (key, value) -> bundle.putString(key, value) }
-                bundle.putStringArrayList(KEY_ORDER, ArrayList(keys))
             }
 
-        private fun Bundle?.toMap(): Map<String, String> {
+        /** [order] is stored beside the entries, since a bundle's key set has none. */
+        private fun Bundle?.toMap(order: List<String>?): Map<String, String> {
             val bundle = this ?: return emptyMap()
-            val order = bundle.getStringArrayList(KEY_ORDER) ?: bundle.keySet().sorted()
-            return order.associateWith { bundle.getString(it).orEmpty() }
+            val keys = order ?: bundle.getStringArrayList(KEY_LEGACY_ORDER) ?: bundle.keySet().sorted()
+            return keys.associateWith { bundle.getString(it).orEmpty() }
         }
     }
 }
