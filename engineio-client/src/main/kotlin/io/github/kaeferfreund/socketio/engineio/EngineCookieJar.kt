@@ -1,6 +1,9 @@
 package io.github.kaeferfreund.socketio.engineio
 
+import java.time.DateTimeException
 import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
@@ -24,9 +27,12 @@ public class EngineCookie(
             listOf(
                 DateTimeFormatter.RFC_1123_DATE_TIME,
                 DateTimeFormatter.ofPattern("EEE, dd-MMM-yyyy HH:mm:ss zzz", Locale.US),
-                DateTimeFormatter.ofPattern("EEE, dd-MMM-yy HH:mm:ss zzz", Locale.US),
-                DateTimeFormatter.ofPattern("EEE MMM d HH:mm:ss yyyy", Locale.US),
             )
+        private val DATE_DELIMITERS = Regex("[\\t\\x20-\\x2F;-@\\[-`{-~]+")
+        private val TIME = Regex("(\\d{1,2}):(\\d{1,2}):(\\d{1,2})(?:\\D.*)?")
+        private val DAY = Regex("(\\d{1,2})(?:\\D.*)?")
+        private val YEAR = Regex("(\\d{2,4})(?:\\D.*)?")
+        private val MONTHS = listOf("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 
         /**
          * `parse()` of `engine.io-client`'s Node cookie jar, with the attribute syntax of RFC 6265
@@ -76,7 +82,7 @@ public class EngineCookie(
         ): Instant? =
             try {
                 now.plusSeconds(seconds)
-            } catch (e: java.time.DateTimeException) {
+            } catch (e: DateTimeException) {
                 null
             } catch (e: ArithmeticException) {
                 null
@@ -91,7 +97,42 @@ public class EngineCookie(
                 }
             }
             // `new Date(invalid)` never compares as expired in JavaScript.
-            return null
+            return parseCookieDate(text)
+        }
+
+        /**
+         * The cookie-date algorithm of RFC 6265 5.1.1, for the obsolete formats: `asctime()`
+         * (`Sun Nov  6 08:49:37 1994`) and two-digit years (`Sunday, 06-Nov-94 08:49:37 GMT`),
+         * where 70 to 99 mean 1970 to 1999. The time is UTC.
+         */
+        private fun parseCookieDate(text: String): Instant? {
+            var time: List<Int>? = null
+            var day: Int? = null
+            var month: Int? = null
+            var year: Int? = null
+            for (token in text.split(DATE_DELIMITERS)) {
+                val clock = if (time == null) TIME.matchEntire(token) else null
+                val monthIndex = if (month == null) MONTHS.indexOf(token.take(3).lowercase(Locale.ROOT)) else -1
+                when {
+                    clock != null -> time = clock.groupValues.drop(1).map(String::toInt)
+                    day == null && DAY.matches(token) -> day = DAY.matchEntire(token)!!.groupValues[1].toInt()
+                    monthIndex >= 0 -> month = monthIndex + 1
+                    year == null && YEAR.matches(token) -> year = YEAR.matchEntire(token)!!.groupValues[1].toInt()
+                }
+            }
+            val fullYear =
+                when (val y = year ?: return null) {
+                    in 70..99 -> y + 1900
+                    in 0..69 -> y + 2000
+                    else -> y
+                }
+            val (hour, minute, second) = time ?: return null
+            if (fullYear < 1601) return null
+            return try {
+                LocalDateTime.of(fullYear, month ?: return null, day ?: return null, hour, minute, second).toInstant(ZoneOffset.UTC)
+            } catch (e: DateTimeException) {
+                null
+            }
         }
     }
 }

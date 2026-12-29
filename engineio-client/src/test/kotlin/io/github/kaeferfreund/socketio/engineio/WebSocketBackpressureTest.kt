@@ -66,6 +66,7 @@ class WebSocketBackpressureTest {
     private class Harness(
         val transport: WebSocketTransport,
         val connection: QueueingConnection,
+        val client: CapturingClient,
         val executor: ProtocolExecutor,
         val events: MutableList<TransportEvent>,
     )
@@ -81,7 +82,7 @@ class WebSocketBackpressureTest {
         runCurrent()
         client.listener!!.onOpen(emptyList())
         runCurrent()
-        return Harness(transport, connection, executor, events)
+        return Harness(transport, connection, client, executor, events)
     }
 
     private fun message(text: String) = EngineIOPacket(EngineIOPacketType.MESSAGE, text)
@@ -163,4 +164,20 @@ class WebSocketBackpressureTest {
         webSocketClient = ws,
         logger = SocketLogger.NONE,
     )
+
+    @Test
+    fun packetsWaitingForRoomAreGivenUpWhenTheServerCloses() =
+        runTest {
+            val h = open(maxQueuedBytes = 10)
+            h.executor.execute { h.transport.send(listOf(message("12345678"), message("waiting"))) }
+            runCurrent()
+            assertEquals(1, h.connection.sent.size)
+            h.client.listener!!.onClosed(1000, "")
+            runCurrent()
+            assertEquals(TransportState.CLOSED, h.transport.readyState)
+            h.connection.queued = 0
+            advanceTimeBy(1_000.milliseconds)
+            assertEquals(1, h.connection.sent.size)
+            h.executor.shutdown()
+        }
 }

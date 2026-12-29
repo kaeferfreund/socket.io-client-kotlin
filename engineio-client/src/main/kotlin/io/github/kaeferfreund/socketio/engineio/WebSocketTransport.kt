@@ -24,6 +24,10 @@ public class WebSocketTransport(
 
     private var connection: EngineWebSocketConnection? = null
     private val outgoing = ArrayDeque<EngineIOPacket>()
+
+    /** The first packet of [outgoing] encoded, while it waits for room in the connection's queue. */
+    private var encodedFirst: EngineIOData? = null
+    private var encodedFirstSize = 0L
     private var generation = 0
 
     override fun doOpen() {
@@ -43,7 +47,9 @@ public class WebSocketTransport(
                     request,
                     object : EngineWebSocketListener {
                         private fun deliver(block: () -> Unit) {
-                            executor.execute { if (current == generation) block() }
+                            // Always queued: a client that reports inside connect() would otherwise do
+                            // so before the engine listens to this transport.
+                            executor.post { if (current == generation) block() }
                         }
 
                         override fun onOpen(responseHeaders: List<Pair<String, String>>) {
@@ -100,10 +106,15 @@ public class WebSocketTransport(
         val ws = connection ?: return
         while (outgoing.isNotEmpty()) {
             val packet = outgoing.first()
-            val data = EngineIOParser.encodePacket(packet, supportsBinary)
-            val size = byteSize(data)
+            // Encoded once, however often a full queue makes the packet wait.
+            val data =
+                encodedFirst ?: EngineIOParser.encodePacket(packet, supportsBinary).also {
+                    encodedFirst = it
+                    encodedFirstSize = byteSize(it)
+                }
+            val size = encodedFirstSize
             if (size > ws.maxQueuedBytes) {
-                outgoing.clear()
+                clearOutgoing()
                 onError(
                     "websocket error",
                     cause = EngineIOException("a message of $size bytes exceeds the WebSocket client's limit of ${ws.maxQueuedBytes} bytes"),
@@ -116,7 +127,8 @@ public class WebSocketTransport(
                 return
             }
             outgoing.removeFirst()
-            doWrite(packet, data)
+            encodedFirst = null
+            doWrite(packet, data, size)
         }
         // nextTick: the drain comes after the caller's synchronous code.
         val current = generation
@@ -125,6 +137,11 @@ public class WebSocketTransport(
             writable = true
             events.emit(TransportEvent.Drain)
         }
+    }
+
+    private fun clearOutgoing() {
+        outgoing.clear()
+        encodedFirst = null
     }
 
     private fun byteSize(data: EngineIOData): Long =
@@ -136,12 +153,13 @@ public class WebSocketTransport(
     private fun doWrite(
         packet: EngineIOPacket,
         data: EngineIOData,
+        size: Long,
     ) {
         val ws = connection ?: return
         var compress = packet.options.compress
         val threshold = options.perMessageDeflateThreshold
         if (threshold != null) {
-            if (byteSize(data) < threshold) compress = false
+            if (size < threshold) compress = false
         }
         val accepted =
             when (data) {
@@ -154,12 +172,17 @@ public class WebSocketTransport(
     }
 
     override fun doClose() {
-        generation++
-        outgoing.clear()
         // A socket still connecting is aborted, as close() does in browsers and in Node's ws;
         // OkHttp's close() would only queue a close frame behind a handshake that may never end.
         if (readyState == TransportState.OPENING) connection?.cancel() else connection?.close(1000, null)
+    }
+
+    override fun onClose(details: CloseDetails?) {
+        // Also when the server closed: a write still waiting for room must not run on.
+        generation++
+        clearOutgoing()
         connection = null
+        super.onClose(details)
     }
 
     override fun uri(): String {

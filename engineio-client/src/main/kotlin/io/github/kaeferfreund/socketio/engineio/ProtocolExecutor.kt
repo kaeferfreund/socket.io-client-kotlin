@@ -104,6 +104,20 @@ public class ProtocolExecutor(
         if (!inTask) post { }
     }
 
+    /**
+     * Runs the pending microtasks now instead of after the running task. A transport that reads
+     * several packets from one response calls it between them, so each packet is handled
+     * completely before the next one, as if they had arrived separately.
+     */
+    @InternalSocketIOApi
+    public fun runMicrotasks() {
+        if (isCurrent && inTask) drainMicrotasks()
+    }
+
+    private fun drainMicrotasks() {
+        while (true) (microtasks.removeFirstOrNull() ?: break)()
+    }
+
     /** Runs one task, then its microtasks. */
     private fun runTask(block: () -> Unit) {
         inTask = true
@@ -111,7 +125,7 @@ public class ProtocolExecutor(
             block()
         } finally {
             try {
-                while (true) (microtasks.removeFirstOrNull() ?: break)()
+                drainMicrotasks()
             } finally {
                 inTask = false
             }

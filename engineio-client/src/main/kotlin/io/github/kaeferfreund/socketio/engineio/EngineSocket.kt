@@ -57,6 +57,9 @@ public class EngineSocket(
     public val transports: List<String> get() = transportNames
 
     private val transportNames = ArrayList(options.transports)
+
+    /** The transport the current attempt opens. */
+    private var attempted = ""
     private val secure: Boolean
     public val hostname: String
     public val port: String
@@ -109,12 +112,13 @@ public class EngineSocket(
             executor.post { events.emit(EngineEvent.Error(EngineIOException("No transports available"))) }
             return
         }
-        val name =
+        attempted =
             if (options.rememberUpgrade && priorWebsocketSuccess.get() && WebSocketTransport.NAME in transportNames) {
                 WebSocketTransport.NAME
             } else {
                 transportNames[0]
             }
+        val name = attempted
         readyState = EngineState.OPENING
         val transport =
             try {
@@ -422,7 +426,9 @@ public class EngineSocket(
             clearTransportListeners()
             transport = null
             failed?.close()
-            transportNames.removeAt(0)
+            // JavaScript drops the first name, which is another transport when `rememberUpgrade`
+            // started with WebSocket: that one is then tried twice and the other never.
+            transportNames.remove(attempted)
             open()
             return
         }

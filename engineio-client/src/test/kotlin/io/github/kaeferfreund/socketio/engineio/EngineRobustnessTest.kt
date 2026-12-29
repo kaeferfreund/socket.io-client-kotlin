@@ -1,6 +1,8 @@
 package io.github.kaeferfreund.socketio.engineio
 
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -263,6 +265,77 @@ class EngineRobustnessTest {
             assertTrue(h.all<EngineEvent.Open>().isEmpty())
             h.close()
         }
+
+    @Test
+    fun aClientThatReportsInsideTheCallIsHeard() =
+        runTest {
+            for (transport in listOf("polling", "websocket")) {
+                val executor = ProtocolExecutor(StandardTestDispatcher(testScheduler), testScheduler.timeSource)
+                val clients =
+                    EngineClients(
+                        InlineHttpClient(),
+                        InlineWebSocketClient(),
+                    )
+                val engine = EngineSocket("http://localhost", EngineOptions(transports = listOf(transport), clients = clients), executor)
+                val events = ArrayList<EngineEvent>()
+                engine.events.on(EngineEvent::class.java) { events += it }
+                executor.execute { engine.open() }
+                runCurrent()
+                assertEquals(1, events.count { it is EngineEvent.Open }, transport)
+                assertEquals(1, events.count { it is EngineEvent.Error }, transport)
+                assertEquals(EngineState.CLOSED, engine.readyState, transport)
+                executor.shutdown()
+            }
+        }
+
+    /** Answers the handshake and fails the poll, both before `execute` returns. */
+    private class InlineHttpClient : EngineHttpClient {
+        private var requests = 0
+
+        override fun execute(
+            request: EngineHttpRequest,
+            callback: EngineHttpCallback,
+        ): Cancellable {
+            if (requests++ == 0) callback.onResponse(EngineHttpResponse(200, HANDSHAKE)) else callback.onFailure(java.io.IOException("offline"))
+            return Cancellable.NONE
+        }
+    }
+
+    /** Opens, receives the handshake and fails before `connect` returns. */
+    private class InlineWebSocketClient : EngineWebSocketClient {
+        override fun connect(
+            request: EngineWebSocketRequest,
+            listener: EngineWebSocketListener,
+        ): EngineWebSocketConnection {
+            listener.onOpen(emptyList())
+            listener.onMessage(HANDSHAKE)
+            listener.onFailure(java.io.IOException("offline"), null)
+            return object : EngineWebSocketConnection {
+                override fun send(
+                    text: String,
+                    compress: Boolean,
+                ) = false
+
+                override fun send(
+                    bytes: ByteArray,
+                    compress: Boolean,
+                ) = false
+
+                override val queuedBytes = 0L
+
+                override fun close(
+                    code: Int,
+                    reason: String?,
+                ) = Unit
+
+                override fun cancel() = Unit
+            }
+        }
+    }
+
+    private companion object {
+        const val HANDSHAKE = """0{"sid":"a","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}"""
+    }
 }
 
 /** A WebSocket client whose connections never open by themselves; records how they end. */
