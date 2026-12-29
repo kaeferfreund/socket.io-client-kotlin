@@ -80,6 +80,9 @@ public class Socket internal constructor(
     /** Counts ended namespace sessions; an acknowledgement belongs to the session it was received in. */
     private var sessionEpoch = 0L
 
+    /** The [SocketManager.connectionCount] of the connection that had the last session. */
+    private var sessionConnection = 0L
+
     /** Whether the setup block of this socket has run; until then only its creator connects it. */
     @Volatile internal var setupDone = false
 
@@ -102,6 +105,9 @@ public class Socket internal constructor(
     ) {
         var tryCount = 0
         var pending = false
+
+        /** Whether a try reached the connection and the interceptor heard of it. */
+        var reported = false
         var callback: (Throwable?, List<SocketIOValue>) -> Unit = { _, _ -> }
     }
 
@@ -257,19 +263,36 @@ public class Socket internal constructor(
         for (packet in queued) packet.ack?.invoke(error, emptyList())
     }
 
-    /** Reports queued emits that never had a try as dropped; the others were reported as sent. */
+    /** Reports queued emits whose tries never reached the connection as dropped; the others were reported as sent. */
     private fun reportUnsent(
         queued: List<QueuedPacket>,
         error: Throwable,
     ) {
-        for (packet in queued) if (packet.tryCount == 0) intercept { it.onDropped(packet.event, error) }
+        for (packet in queued) if (!packet.reported) intercept { it.onDropped(packet.event, error) }
+    }
+
+    /** Set when the setup block failed; the socket is no longer part of its manager. */
+    @Volatile private var discarded = false
+
+    /** Nothing can be sent or connected any more. */
+    private val terminated: Boolean get() = discarded || manager.terminated
+
+    /** Releases a socket whose setup block failed: it leaves the connection, and nothing it started waits on. */
+    internal fun discard() {
+        discarded = true
+        executor.execute {
+            if (isActive) disconnectOnExecutor()
+            failPendingOnClose()
+        }
     }
 
     internal fun connectOnExecutor() {
-        if (connectedState || manager.terminated) return
+        if (connectedState || terminated) return
         subEvents()
         if (!manager.reconnecting) manager.openOnExecutor(null)
-        if (manager.readyState == SocketManager.ManagerState.OPEN) onopen()
+        // Not while a CONNECT is unanswered. JavaScript sends another one, for which a server
+        // closes the connection, or creates a second session whose requests repeat the first one's ids.
+        if (manager.readyState == SocketManager.ManagerState.OPEN && pendingConnects == 0) onopen()
     }
 
     private fun subEvents() {
@@ -281,10 +304,19 @@ public class Socket internal constructor(
                 events.on<ManagerEvent.Packet, ManagerEvent> { onpacket(it.packet) },
                 events.on<ManagerEvent.Error, ManagerEvent> { onerror(it.error) },
                 events.on<ManagerEvent.Close, ManagerEvent> { onclose(it.reason, it.details) },
-                events.on<ManagerEvent.ReconnectAttempt, ManagerEvent> { if (!connectedState) stateFlow.value = ConnectionState.Connecting },
+                events.on<ManagerEvent.ReconnectAttempt, ManagerEvent> { publishAttempt(running = true) },
             )
         activeView = true
-        if (!connectedState) stateFlow.value = ConnectionState.Connecting
+        publishAttempt(running = true)
+    }
+
+    /** Publishes that this socket is trying to connect, or that the attempt is over or does not take place. */
+    internal fun publishAttempt(running: Boolean) {
+        if (running) {
+            if (isActive && !connectedState) stateFlow.value = ConnectionState.Connecting
+        } else if (stateFlow.value is ConnectionState.Connecting) {
+            stateFlow.value = lastDisconnected
+        }
     }
 
     internal fun disconnectOnExecutor() {
@@ -314,6 +346,7 @@ public class Socket internal constructor(
     }
 
     private fun onopen() {
+        publishAttempt(running = true)
         val provider = options.authProvider
         if (provider == null) {
             sendConnectPacket(options.auth)
@@ -380,7 +413,7 @@ public class Socket internal constructor(
 
     private fun emitConnectError(error: Throwable) {
         // The attempt is over; the next one, if any, is announced by "reconnect_attempt".
-        if (stateFlow.value is ConnectionState.Connecting) stateFlow.value = lastDisconnected
+        publishAttempt(running = false)
         dispatchLifecycle(SocketEvent.ConnectError(error))
     }
 
@@ -499,12 +532,6 @@ public class Socket internal constructor(
                 // time; on a connected socket it destroys the socket but leaves it marked as connected,
                 // so connect() does nothing any more and acknowledgements never fail.
                 if (pendingConnects == 0) return ignoreUnrequested("CONNECT_ERROR")
-                if (connectedState) {
-                    // connect() ran twice before the first answer: that one connected the namespace,
-                    // and this refuses only the superfluous second CONNECT.
-                    pendingConnects--
-                    return
-                }
                 destroy()
                 val data = packet.data
                 val error =
@@ -514,7 +541,8 @@ public class Socket internal constructor(
                         else -> SocketConnectException("")
                     }
                 error.isServerRefusal = true
-                stateFlow.value = ConnectionState.Disconnected()
+                lastDisconnected = ConnectionState.Disconnected()
+                stateFlow.value = lastDisconnected
                 emitConnectError(error)
             }
         }
@@ -533,6 +561,10 @@ public class Socket internal constructor(
         val event = IncomingEvent(name, items.drop(1), ack)
         if (connectedState) {
             emitEvent(event)
+        } else if (sessionConnection == manager.connectionCount) {
+            // Sent before the server saw the DISCONNECT of the last session; the first packet of the
+            // next one is its CONNECT. JavaScript delivers it to the new session.
+            ignoreUnrequested("EVENT")
         } else {
             val limits = manager.options.bufferLimits
             // Every retained event and argument costs memory, even when empty.
@@ -621,9 +653,11 @@ public class Socket internal constructor(
         pid = newPid
         if (!connectedState) repeatInterruptedTry()
         connectedState = true
-        stateFlow.value = ConnectionState.Connected(id, recoveredState)
+        sessionConnection = manager.connectionCount
+        // Taken before anything is published: a collector of a flow may run in place and disconnect.
         val session = sessionEpoch
-        emitBuffered(session)
+        stateFlow.value = ConnectionState.Connected(id, recoveredState)
+        if (session == sessionEpoch) emitBuffered(session)
         // A listener called above may have disconnected: "connect" must not follow "disconnect".
         if (session == sessionEpoch) drainQueue()
         if (session == sessionEpoch) dispatchLifecycle(SocketEvent.Connected(id, recoveredState))
@@ -650,7 +684,11 @@ public class Socket internal constructor(
             notifyOutgoingListeners(item.event)
             if (session != sessionEpoch || !removeBuffered(key)) continue
             updatePending()
-            transmit(item.packet, item.compress, item.event, report = true)
+            if (session == sessionEpoch) {
+                transmit(item.packet, item.compress, item.event, report = true)
+            } else {
+                intercept { it.onDropped(item.event, SocketDisconnectedException()) }
+            }
         }
     }
 
@@ -668,6 +706,7 @@ public class Socket internal constructor(
         packet.id?.let { acks[it]?.sent = true }
         packet(packet, compress)
         if (session == sessionEpoch) {
+            queue.firstOrNull()?.takeIf { it.event === event }?.reported = true
             intercept { it.onSent(event) }
         } else if (report) {
             intercept { it.onDropped(event, SocketDisconnectedException()) }
@@ -770,7 +809,7 @@ public class Socket internal constructor(
         executor.execute(
             {
                 if (handle?.cancelled == true) return@execute
-                if (manager.terminated) reject() else emitOnExecutor(OutgoingEvent(name, args), flags, ack, withError, handle)
+                if (terminated) reject() else emitOnExecutor(OutgoingEvent(name, args), flags, ack, withError, handle)
             },
             onRejected = reject,
         )
@@ -795,6 +834,11 @@ public class Socket internal constructor(
             registerAckCallback(id, ack, withError, flags.timeout, outgoing)
             handle?.bind(this, id)
         }
+        if (id != null && id !in acks) {
+            // A collector of the pending counts disconnected in place, which failed the acknowledgement.
+            if (!flags.fromQueue) intercept { it.onDropped(outgoing, SocketDisconnectedException()) }
+            return
+        }
         val packet = SocketIOPacket(SocketIOPacketType.EVENT, namespace, data, id)
         val isTransportWritable = manager.engine?.transport?.writable == true
         // The queue checked the connection before it started this try.
@@ -806,10 +850,11 @@ public class Socket internal constructor(
             isConnected -> {
                 val session = sessionEpoch
                 notifyOutgoingListeners(outgoing)
-                if (session == sessionEpoch) {
+                // A listener may have disconnected, which already failed the acknowledgement, or
+                // dropped the retry queue.
+                if (session == sessionEpoch && (id == null || id in acks)) {
                     transmit(packet, flags.compress, outgoing, report = !flags.fromQueue)
                 } else if (!flags.fromQueue) {
-                    // A listener disconnected, which already failed the acknowledgement.
                     intercept { it.onDropped(outgoing, SocketDisconnectedException()) }
                 }
             }
@@ -945,6 +990,7 @@ public class Socket internal constructor(
                         queue.removeAt(0)
                         queueBytes -= packet.bytes
                         updatePending()
+                        reportUnsent(listOf(packet), err)
                         ack?.invoke(err, emptyList())
                     }
                 } else {

@@ -1,8 +1,11 @@
 package io.github.kaeferfreund.socketio
 
 import io.github.kaeferfreund.socketio.parser.SocketIOPacketType
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -10,9 +13,12 @@ import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
@@ -293,28 +299,34 @@ class EmitLifecycleTest {
     fun callbacksKeepTheirOrderOnADispatcherWithSeveralThreads() =
         runClientTest {
             val h = clientHarness()
-            val socket = h.manager { callbackDispatcher = Dispatchers.Default }.socket("/")
-            h.settle()
-            val count = 5_000
-            val done = CountDownLatch(count)
-            val seen = ArrayList<Long>(count)
-            val running = AtomicInteger()
-            val overlaps = AtomicInteger()
-            socket.on("n") {
-                if (running.incrementAndGet() != 1) overlaps.incrementAndGet()
-                synchronized(seen) { seen += it[0]!!.long!! }
-                running.decrementAndGet()
-                done.countDown()
-            }
-            val session =
-                h.server.engine.sessions.values
-                    .last()
-            repeat(count) { session.send("""2["n",$it]""") }
-            h.settle()
-            assertTrue(done.await(30, TimeUnit.SECONDS))
-            assertEquals(0, overlaps.get())
-            assertEquals(List(count) { it.toLong() }, seen)
+            assertInOrder(h, h.manager { callbackDispatcher = Dispatchers.Default }.socket("/"))
         }
+
+    private fun assertInOrder(
+        h: ClientHarness,
+        socket: Socket,
+    ) {
+        h.settle()
+        val count = 5_000
+        val done = CountDownLatch(count)
+        val seen = ArrayList<Long>(count)
+        val running = AtomicInteger()
+        val overlaps = AtomicInteger()
+        socket.on("n") {
+            if (running.incrementAndGet() != 1) overlaps.incrementAndGet()
+            synchronized(seen) { seen += it[0]!!.long!! }
+            running.decrementAndGet()
+            done.countDown()
+        }
+        val session =
+            h.server.engine.sessions.values
+                .last()
+        repeat(count) { session.send("""2["n",$it]""") }
+        h.settle()
+        assertTrue(done.await(30, TimeUnit.SECONDS))
+        assertEquals(0, overlaps.get())
+        assertEquals(List(count) { it.toLong() }, seen)
+    }
 
     @Test
     fun removingAllListenersOfAnEventFromTwoThreadsLeavesTheOthers() =
@@ -356,16 +368,127 @@ class EmitLifecycleTest {
             val h = clientHarness()
             val socket = h.manager { autoConnect = false }.socket("/")
             var failed = 0
-            repeat(30_000) { socket.timeout(10.milliseconds).emit("x") { failed++ } }
+            repeat(100_000) { socket.timeout(10.milliseconds).emit("x") { failed++ } }
             h.settle()
-            assertEquals(30_000, socket.pendingEmits.value)
-            // Seconds when every one of them searches the whole buffer.
+            assertEquals(100_000, socket.pendingEmits.value)
+            // About half a minute when every one of them searches the whole buffer, a fraction of a second otherwise.
             val start = System.nanoTime()
             advanceTimeBy(20)
             h.settle()
             val millis = (System.nanoTime() - start) / 1_000_000
-            assertEquals(30_000, failed)
+            assertEquals(100_000, failed)
             assertEquals(0, socket.pendingEmits.value)
-            assertTrue(millis < 1_000, "took $millis ms")
+            assertTrue(millis < 10_000, "took $millis ms")
+        }
+
+    @Test
+    fun aQueuedEmitThatNeverReachedTheConnectionIsReportedAsDropped() =
+        runClientTest {
+            for (stop in listOf<(Socket) -> Unit>({ it.disconnect() }, { it.clearRecoveryState() })) {
+                val h = clientHarness()
+                val manager = h.manager()
+                val recorder = Recorder()
+                val socket =
+                    manager.socket(
+                        "/",
+                        SocketOptions {
+                            retries = 2
+                            outgoingInterceptor = recorder
+                        },
+                    )
+                h.settle()
+                socket.onAnyOutgoing { _, _ -> stop(socket) }
+                socket.emit("pay") { recorder.calls += if (it.isFailure) "failed" else "answered" }
+                h.settle()
+                manager.close()
+                h.settle()
+                assertEquals(listOf("dropped pay", "failed"), recorder.calls)
+                assertTrue(h.sentEvents().isEmpty())
+            }
+        }
+
+    /** Runs in place on its own threads, like a dispatcher around an application's thread pool. */
+    private class PoolDispatcher : CoroutineDispatcher() {
+        val pool: ExecutorService = Executors.newFixedThreadPool(4)
+        private val onPool = ThreadLocal<Boolean>()
+
+        override fun isDispatchNeeded(context: CoroutineContext): Boolean = onPool.get() != true
+
+        override fun dispatch(
+            context: CoroutineContext,
+            block: Runnable,
+        ) = pool.execute {
+            onPool.set(true)
+            block.run()
+        }
+    }
+
+    @Test
+    fun callbacksKeepTheirOrderWhenTheManagerWasCreatedOnTheirDispatcher() =
+        runClientTest {
+            val h = clientHarness()
+            val callbacks = PoolDispatcher()
+            lateinit var manager: SocketManager
+            val created = CountDownLatch(1)
+            callbacks.dispatch(coroutineContext) {
+                manager = h.manager { callbackDispatcher = callbacks }
+                created.countDown()
+            }
+            assertTrue(created.await(10, TimeUnit.SECONDS))
+            assertInOrder(h, manager.socket("/"))
+            callbacks.pool.shutdown()
+        }
+
+    @Test
+    fun anEventOfTheOldSessionStaysOutOfTheNewOneBesideAnotherNamespace() =
+        runClientTest {
+            val h = clientHarness(upgrades = emptyList()) { namespace("/other") }
+            val manager = h.manager()
+            val socket = manager.socket("/")
+            val other = manager.socket("/other")
+            val seen = ArrayList<String?>()
+            socket.on("logout") { socket.disconnect().connect() }
+            socket.on("order") { seen += socket.id }
+            h.settle()
+            val session =
+                h.server.engine.sessions.values
+                    .single()
+            session.send("""2["logout"]""")
+            session.send("""2["order"]""")
+            session.send("""2["order"]""")
+            h.settle()
+            assertTrue(socket.connected && other.connected)
+            assertEquals(emptyList<String>(), seen)
+            session.send("""2["order"]""")
+            h.settle()
+            assertEquals(listOf(socket.id), seen)
+        }
+
+    @Test
+    fun nothingIsSentAfterACollectorDisconnectedInPlace() =
+        runClientTest {
+            for (retry in listOf(0, 1)) {
+                val h = clientHarness { namespace("/other") }
+                val manager = h.manager()
+                val socket = manager.socket("/", SocketOptions { retries = retry })
+                manager.socket("/other")
+                h.settle()
+                backgroundScope.launch(Dispatchers.Unconfined) {
+                    socket.pendingAcknowledgements.first { it > 0 }
+                    socket.disconnect()
+                }
+                val failures = ArrayList<Throwable?>()
+                socket.timeout(5.seconds).emit("work") { failures += it.exceptionOrNull() }
+                h.settle()
+                assertFalse(socket.connected)
+                assertTrue(h.sentEvents().isEmpty())
+                socket.connect()
+                h.settle()
+                // With retries, the interrupted try is repeated once.
+                assertEquals(retry, h.sentEvents().size)
+                manager.close()
+                h.settle()
+                assertTrue(failures.single() is SocketDisconnectedException)
+            }
         }
 }

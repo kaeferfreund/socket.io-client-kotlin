@@ -67,10 +67,9 @@ class SocketApiTest {
         }
 
     // On an open manager, socket() with autoConnect and a connect() right after it each send a
-    // CONNECT, as in JavaScript. The server answers both and routes the client's packets to the
-    // second socket, so the socket ends on the second id, after two connect events.
+    // CONNECT in JavaScript. The server then creates two sockets, of which one stays unused.
     @Test
-    fun twoConnectsSentOnOneConnectionAreBothAnswered() =
+    fun aConnectRightAfterTheAutomaticOneSendsNoSecondConnect() =
         runClientTest {
             val h = clientHarness { namespace("/admin") }
             val manager = h.manager()
@@ -80,9 +79,8 @@ class SocketApiTest {
             socket.connect()
             h.settle()
             val ids = h.server.namespace("/admin").clients.map { it.id }
-            assertEquals(2, ids.size, "$ids")
-            assertEquals(ids.last(), socket.id)
-            assertEquals(2, connects)
+            assertEquals(listOf(socket.id), ids)
+            assertEquals(1, connects)
             assertTrue(socket.connected)
             h.close()
         }

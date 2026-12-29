@@ -30,7 +30,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
@@ -130,7 +130,18 @@ public class SocketManager(
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun serial(dispatcher: CoroutineDispatcher): CoroutineDispatcher =
-        if (dispatcher.isDispatchNeeded(EmptyCoroutineContext)) dispatcher.limitedParallelism(1) else dispatcher
+        object : CoroutineDispatcher() {
+            // Not every dispatcher that runs in place supports it.
+            private val limited by lazy { dispatcher.limitedParallelism(1) }
+
+            // Asked for every callback: the answer depends on the calling thread.
+            override fun isDispatchNeeded(context: CoroutineContext): Boolean = dispatcher.isDispatchNeeded(context)
+
+            override fun dispatch(
+                context: CoroutineContext,
+                block: Runnable,
+            ) = limited.dispatch(context, block)
+        }
 
     @Volatile private var closed = false
 
@@ -139,6 +150,10 @@ public class SocketManager(
      * sent; anything that would connect or emit meanwhile is refused. Executor only.
      */
     internal var terminated = false
+        private set
+
+    /** Numbers the connections. Executor only. */
+    internal var connectionCount = 0L
         private set
 
     /** Callbacks of [open] waiting for the attempt in progress. */
@@ -306,7 +321,9 @@ public class SocketManager(
             } catch (
                 @Suppress("TooGenericExceptionCaught") e: Throwable,
             ) {
+                // The caller never gets this socket: a later call creates a new one.
                 nsps.remove(nsp, socket)
+                socket.discard()
                 throw e
             }
             socket.setupDone = true
@@ -339,7 +356,7 @@ public class SocketManager(
      * Already open reports success at once; while opening, the outcome of the
      * attempt in progress is reported (JavaScript never calls back in either
      * case). No automatic reconnection follows a failure of an attempt started
-     * here, as with `manager.open(callback)` in JavaScript.
+     * here; a connection that opened reconnects as usual when it is lost. Both as with `manager.open(callback)` in JavaScript.
      */
     public fun open(callback: (Throwable?) -> Unit): SocketManager {
         executor.execute(
@@ -399,7 +416,8 @@ public class SocketManager(
     override fun close() {
         closed = true
         SocketIO.forget(this)
-        pluginHandles.forEach(Cancellable::cancel)
+        // One that throws must not keep the others, or the connection, alive.
+        for (handle in pluginHandles) guarded(handle::cancel)
         executor.execute {
             terminated = true
             for (socket in nsps.values) socket.disconnectOnExecutor()
@@ -520,10 +538,22 @@ public class SocketManager(
         // The previous engine was closed when its connection ended; if it is still closing, it
         // is bounded before the reference to it is replaced.
         engine?.let(::retire)
-        val socket = EngineSocket(uri, options.engine, executor)
+        val socket =
+            try {
+                EngineSocket(uri, options.engine, executor)
+            } catch (e: IllegalArgumentException) {
+                // A URL no connection can be made for: every attempt would fail like this one.
+                val callbacks = takeOpenCallbacks()
+                emit(ManagerEvent.Error(e))
+                fn?.invoke(e)
+                callbacks.forEach { it(e) }
+                return
+            }
         engine = socket
+        connectionCount++
         readyState = ManagerState.OPENING
         skipReconnect = false
+        for (nsp in nsps.values) nsp.publishAttempt(running = true)
         val traceCookie = socket.hashCode()
         options.tracer?.beginAsyncSection(TRACE_CONNECT, traceCookie)
         var traceOpen = true
@@ -544,7 +574,7 @@ public class SocketManager(
                 // A listener of "open" may have closed the connection again.
                 val error = if (engine === socket && readyState == ManagerState.OPEN) null else closedWhileOpening(null)
                 if (error == null || (reconnecting && readyState == ManagerState.CLOSED)) fn?.invoke(error)
-                callbacks.forEach { it(error) }
+                callbacks.forEach { it(null) }
             }
         lateinit var onError: (Throwable) -> Unit
         onError = { err ->
@@ -588,7 +618,6 @@ public class SocketManager(
         cleanup()
         readyState = ManagerState.OPEN
         val socket = engine!!
-        transportFlow.value = socket.transport?.name
         var tracingUpgrade = false
         val endUpgradeTrace = {
             if (tracingUpgrade) {
@@ -618,7 +647,9 @@ public class SocketManager(
                 // The connection may end while the upgrade is still running.
                 Cancellable(endUpgradeTrace),
             )
-        emit(ManagerEvent.Open)
+        // A collector may run in place and close the connection.
+        transportFlow.value = socket.transport?.name
+        if (engine === socket && readyState == ManagerState.OPEN) emit(ManagerEvent.Open)
     }
 
     private fun ondata(data: EngineIOData) {
@@ -722,7 +753,12 @@ public class SocketManager(
     private fun reconnect() {
         // A listener told about the failure may have opened the connection again already; a second
         // attempt beside it would end like in openByCaller.
-        if (reconnecting || skipReconnect || readyState != ManagerState.CLOSED) return
+        if (reconnecting || readyState != ManagerState.CLOSED) return
+        if (skipReconnect) {
+            // Turned off during this attempt: a later open() starts with the first delay again.
+            backoff.reset()
+            return
+        }
         if (backoff.attempts >= reconnectionAttemptsLimit) {
             backoff.reset()
             emit(ManagerEvent.ReconnectFailed)
@@ -746,7 +782,11 @@ public class SocketManager(
         }
         reconnectWaitingForNetwork = false
         emit(ManagerEvent.ReconnectAttempt(backoff.attempts))
-        if (skipReconnect) return
+        if (skipReconnect) {
+            // A listener stopped the attempt that was just announced.
+            for (socket in nsps.values) socket.publishAttempt(running = false)
+            return
+        }
         openOnExecutor { err ->
             if (err != null) {
                 reconnecting = false

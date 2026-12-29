@@ -1,10 +1,22 @@
 package io.github.kaeferfreund.socketio
 
 import io.github.kaeferfreund.socketio.engineio.Cancellable
+import io.github.kaeferfreund.socketio.engineio.EngineClients
 import io.github.kaeferfreund.socketio.engineio.EngineSocket
+import io.github.kaeferfreund.socketio.engineio.EngineWebSocketClient
+import io.github.kaeferfreund.socketio.engineio.EngineWebSocketConnection
+import io.github.kaeferfreund.socketio.engineio.EngineWebSocketListener
+import io.github.kaeferfreund.socketio.engineio.EngineWebSocketRequest
+import io.github.kaeferfreund.socketio.parser.SocketIOPacketType
+import io.github.kaeferfreund.socketio.testing.FakeSocketIOServer
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -55,19 +67,62 @@ class ConnectionPhaseTest {
             assertEquals("the connection closed before it opened: network connection lost", errors.single().message)
         }
 
+    /** WebSocket connections that the server closes where the handshake is due, while [refusing]. */
+    private class ClosingWebSockets(
+        private val server: FakeSocketIOServer,
+    ) : EngineWebSocketClient {
+        var refusing = true
+
+        override fun connect(
+            request: EngineWebSocketRequest,
+            listener: EngineWebSocketListener,
+        ): EngineWebSocketConnection {
+            val closing =
+                object : EngineWebSocketListener by listener {
+                    override fun onMessage(text: String) = if (refusing) listener.onClosed(1000, "") else listener.onMessage(text)
+                }
+            return server.clients.webSocket!!.connect(request, closing)
+        }
+    }
+
     @Test
     fun aServerThatClosesInsteadOfAHandshakeIsAFailedAttempt() =
         runClientTest {
             val h = clientHarness()
-            val manager = h.manager { transports = listOf("websocket") }
-            val attach = h.server.engine.onConnection
-            h.server.engine.onConnection = { it.close() }
-            val socket = manager.socket("/")
+            val webSockets = ClosingWebSockets(h.server)
+            val errors = ArrayList<Throwable>()
+            val manager =
+                h.manager {
+                    transports = listOf("websocket")
+                    timeout = null
+                    clients = EngineClients(null, webSockets)
+                }
+            val socket = manager.socket("/") { onConnectError { errors += it } }
             h.settle()
             assertFalse(socket.connected)
-            h.server.engine.onConnection = attach
+            assertEquals(1, errors.size)
+            webSockets.refusing = false
             advance(h, 3)
             assertTrue(socket.connected)
+        }
+
+    @Test
+    fun aWebSocketClosedBeforeTheHandshakeFallsBackToPolling() =
+        runClientTest {
+            val h = clientHarness()
+            EngineSocket.priorWebsocketSuccess.set(true)
+            val manager =
+                h.manager {
+                    tryAllTransports = true
+                    rememberUpgrade = true
+                    upgrade = false
+                    clients = EngineClients(h.server.clients.http, ClosingWebSockets(h.server))
+                }
+            val socket = manager.socket("/")
+            h.settle()
+            EngineSocket.priorWebsocketSuccess.set(false)
+            assertTrue(socket.connected)
+            assertEquals("polling", manager.transportName.value)
         }
 
     @Test
@@ -100,6 +155,64 @@ class ConnectionPhaseTest {
             advance(h, 60)
             assertEquals(listOf("disconnected", "paused", "while paused", "closed", "after close"), outcomes.drop(3).map { it.first })
             assertTrue(outcomes.drop(3).all { it.second != null })
+        }
+
+    @Test
+    fun openReportsAUrlNoConnectionCanBeMadeFor() =
+        runClientTest {
+            val h = clientHarness()
+            val manager = h.manager(uri = "https://fake.test/?x=" + "b".repeat(8_000)) { autoConnect = false }
+            val outcomes = ArrayList<Throwable?>()
+            manager.open { outcomes += it }
+            h.settle()
+            assertTrue(outcomes.single() is IllegalArgumentException, outcomes.toString())
+        }
+
+    @Test
+    fun anExplicitRetryIsConnectingAgain() =
+        runClientTest {
+            val h = clientHarness()
+            h.server.engine.allowRequest = { 503 }
+            val manager = h.manager { reconnection = false }
+            val socket = manager.socket("/")
+            h.settle()
+            assertTrue(socket.state.value is ConnectionState.Disconnected)
+            h.server.engine.stall = { true }
+            manager.open()
+            h.settle()
+            assertTrue(socket.state.value is ConnectionState.Connecting)
+        }
+
+    // Such a collector runs inside the change it observes.
+    @Test
+    fun aCollectorThatClosesTheConnectionInPlaceIsNoticed() =
+        runClientTest {
+            val h = clientHarness(upgrades = emptyList())
+            val manager = h.manager { autoConnect = false }
+            val socket = manager.socket("/")
+            val log = ArrayList<String>()
+            socket.onConnect { log += "connect" }
+            socket.onDisconnect { _, _ -> log += "disconnect" }
+            backgroundScope.launch(Dispatchers.Unconfined) {
+                manager.transportName.first { it != null }
+                manager.onNetworkLost()
+            }
+            socket.connect()
+            h.settle()
+            assertFalse(socket.connected)
+            advance(h, 5)
+            assertTrue(socket.connected)
+            socket.disconnect()
+            h.settle()
+            log.clear()
+            backgroundScope.launch(Dispatchers.Unconfined) {
+                socket.state.first { it is ConnectionState.Connected }
+                socket.disconnect()
+            }
+            socket.connect()
+            h.settle()
+            assertFalse(socket.connected)
+            assertEquals(listOf("disconnect"), log)
         }
 
     @Test
@@ -153,46 +266,28 @@ class ConnectionPhaseTest {
             assertTrue(stopped)
         }
 
+    // A server closes the connection for a second CONNECT, or creates a second session.
     @Test
-    fun aRefusalOfASecondConnectKeepsTheConnectedNamespace() =
+    fun severalConnectCallsSendOneConnect() =
         runClientTest {
             val h = clientHarness()
-            var connects = 0
-            h.server.engine.onConnection = { session ->
-                session.onMessage = { session.send(if (++connects == 1) """0{"sid":"first"}""" else """4{"message":"one is enough"}""") }
-            }
-            val manager = h.manager { autoConnect = false }
-            val socket = manager.socket("/")
-            manager.open()
+            val manager = h.manager()
             h.settle()
-            h.onExecutor(manager) {
-                socket.connect()
-                socket.disconnect()
-            }
-            connects = 0
-            manager.open()
-            h.settle()
-            val errors = ArrayList<Throwable>()
-            socket.onConnectError { errors += it }
+            // The second thread asks while the socket is still being set up.
+            val socket = manager.socket("/") { thread { manager.socket("/") }.join() }
             h.onExecutor(manager) {
                 socket.connect()
                 socket.connect()
             }
-            assertEquals(2, connects)
-            assertTrue(socket.connected)
-            assertTrue(socket.active)
-            assertEquals(emptyList<Throwable>(), errors)
-            // Still a working socket: it can leave and come back.
-            socket.disconnect()
             h.settle()
-            assertFalse(socket.connected)
-            connects = 0
-            socket.connect()
+            assertEquals(1, h.server.received.count { it.type == SocketIOPacketType.CONNECT })
+            assertTrue(socket.connected)
+            // It can leave and come back.
+            socket.disconnect().connect()
             h.settle()
             assertTrue(socket.connected)
+            assertEquals(2, h.server.received.count { it.type == SocketIOPacketType.CONNECT })
         }
-
-    // ---- Waiting to reconnect ---------------------------------------------------------------
 
     @Test
     fun openingByHandWhileWaitingKeepsAutomaticReconnection() =
@@ -458,5 +553,120 @@ class ConnectionPhaseTest {
             assertTrue(open.keys.count { it.first.startsWith("socket.io ack") } == 2)
             assertEquals(emptyMap<Pair<String, Int>, Int>(), open.filterValues { it != 0 })
             advance(h, 1.minutes.inWholeSeconds.toInt())
+        }
+
+    @Test
+    fun aFailedSocketSetupLeavesNothingBehind() =
+        runClientTest {
+            val h = clientHarness()
+            val manager = h.manager { autoConnect = false }
+            val seen = ArrayList<String>()
+            val failures = ArrayList<Throwable?>()
+            lateinit var orphan: Socket
+            lateinit var waiting: Deferred<Result<*>>
+            assertThrows(IllegalStateException::class.java) {
+                manager.socket("/") {
+                    orphan = this
+                    on("news") { seen += "orphan" }
+                    timeout(90.seconds).emit("a") { failures += it.exceptionOrNull() }
+                    waiting = backgroundScope.async(start = CoroutineStart.UNDISPATCHED) { runCatching { orphan.emitWithAck("b") } }
+                    connect()
+                    error("setup")
+                }
+            }
+            h.settle()
+            assertTrue(failures.single() is SocketDisconnectedException)
+            assertTrue(waiting.isCompleted)
+            assertEquals(0, orphan.pendingEmits.value + orphan.pendingAcknowledgements.value)
+            // Neither can it be brought back, nor does it hear what the socket created next receives.
+            orphan.connect()
+            val socket = manager.socket("/") { on("news") { seen += "socket" } }
+            socket.connect()
+            h.settle()
+            assertTrue(socket.connected)
+            assertFalse(orphan.connected)
+            h.server
+                .namespace("/")
+                .clients
+                .single()
+                .emit("news")
+            h.settle()
+            assertEquals(listOf("socket"), seen)
+        }
+
+    @Test
+    fun ioClosesTheConnectionItCreatedWhenTheSetupFails() =
+        runClientTest {
+            val h = clientHarness()
+            for (forceNew in listOf(true, false)) {
+                val managers = ArrayList<SocketManager>()
+                val options =
+                    SocketManagerOptions {
+                        this.forceNew = forceNew
+                        dispatcher = StandardTestDispatcher(testScheduler)
+                        timeSource = testScheduler.timeSource
+                        clients = h.server.clients
+                        plugins +=
+                            SocketManagerPlugin {
+                                managers += it
+                                Cancellable { error("a plugin that fails to stop") }
+                            }
+                    }
+                assertThrows(IllegalStateException::class.java) { SocketIO.io("http://setup.test", options) { error("setup") } }
+                h.settle()
+                assertTrue(managers.single().executor.isShutdown, "forceNew=$forceNew")
+            }
+        }
+
+    @Test
+    fun reconnectionTurnedOffDuringAnAttemptCanBeTurnedOnLater() =
+        runClientTest {
+            val h = clientHarness()
+            val manager = h.manager { randomizationFactor = 0.0 }
+            val socket = manager.socket("/")
+            h.settle()
+            h.server.engine.allowRequest = { 503 }
+            // The first attempt is stopped by its own listener, the second one while it is opening.
+            var stopAt: Class<out ManagerEvent> = ManagerEvent.ReconnectAttempt::class.java
+            manager.on<ManagerEvent> { if (it.javaClass == stopAt) manager.reconnection = false }
+            h.killConnection()
+            advanceTimeBy(60.seconds)
+            h.settle()
+            assertTrue(socket.state.value is ConnectionState.Disconnected, socket.state.value.toString())
+            stopAt = ManagerEvent.Error::class.java
+            manager.reconnection = true
+            manager.open()
+            h.settle()
+            advanceTimeBy(60.seconds)
+            h.settle()
+            assertFalse(manager.reconnecting)
+            stopAt = ManagerEvent.Ping::class.java
+            manager.reconnection = true
+            manager.open()
+            h.settle()
+            assertTrue(manager.reconnecting)
+            h.server.engine.allowRequest = { null }
+            advanceTimeBy(60.seconds)
+            h.settle()
+            assertTrue(socket.connected)
+        }
+
+    @Test
+    fun aFailedAttemptAfterARefusalDoesNotBringBackAnOlderReason() =
+        runClientTest {
+            val h = clientHarness()
+            val manager = h.manager { reconnection = false }
+            val socket = manager.socket("/")
+            h.settle()
+            h.killConnection()
+            assertTrue((socket.state.value as ConnectionState.Disconnected).reason != null)
+            h.server.namespace("/").use { FakeSocketIOServer.Refusal("no") }
+            socket.connect()
+            h.settle()
+            assertEquals("Disconnected(null)", socket.state.value.toString())
+            h.server.engine.allowRequest = { 503 }
+            socket.connect()
+            h.settle()
+            assertEquals("Disconnected(null)", socket.state.value.toString())
         }
 }

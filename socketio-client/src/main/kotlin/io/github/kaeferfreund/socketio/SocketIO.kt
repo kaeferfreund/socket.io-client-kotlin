@@ -66,11 +66,13 @@ public object SocketIO {
         if (parsed.query.isNotEmpty() && options.engine.query.isEmpty()) {
             effective = options.newBuilder().apply { query = EngineUri.decodeQuery(parsed.query) }.build()
         }
-        if (options.forceNew || !options.multiplex) return SocketManager(parsed.source, effective).socket(parsed.path, socketOptions, setup)
+        if (options.forceNew || !options.multiplex) return ownSocket(parsed, effective, socketOptions, setup)
         // A manager closed by the application is replaced, never handed out again.
+        var created = false
         val cached =
             cache.compute(parsed.id) { _, existing ->
                 if (existing == null || existing.manager.isClosed) {
+                    created = true
                     Cached(SocketManager(parsed.source, effective), options, effective.engine.query)
                 } else {
                     existing
@@ -80,13 +82,38 @@ public object SocketIO {
         // gets the cached manager; JavaScript, single-threaded, cannot interleave check and creation.
         // The others open a new connection, as a later lookup does when the namespace is taken.
         val socket =
-            cached.manager.socket(parsed.path, socketOptions, setup, reuse = false)
-                ?: return SocketManager(parsed.source, effective).socket(parsed.path, socketOptions, setup)
+            try {
+                cached.manager.socket(parsed.path, socketOptions, setup, reuse = false)
+            } catch (
+                @Suppress("TooGenericExceptionCaught") e: Throwable,
+            ) {
+                // Nobody knows this manager yet, and the next call may bring other options.
+                if (created && cached.manager.sockets.isEmpty()) cached.manager.close()
+                throw e
+            } ?: return ownSocket(parsed, effective, socketOptions, setup)
         // Only what this call supplied can be ignored: the default options, or no query, ask for nothing.
         val ignoredOptions = options !== SocketManagerOptions.DEFAULT && options !== cached.options
         val ignoredQuery = effective.engine.query.isNotEmpty() && effective.engine.query != cached.query
         if (ignoredOptions || ignoredQuery) warnIgnoredOptions(parsed.id, options, cached.manager)
         return socket
+    }
+
+    /** A socket on a connection of its own, which ends when [setup] fails: the caller has no other way to close it. */
+    private fun ownSocket(
+        parsed: ParsedUrl,
+        options: SocketManagerOptions,
+        socketOptions: SocketOptions,
+        setup: (Socket.() -> Unit)?,
+    ): Socket {
+        val manager = SocketManager(parsed.source, options)
+        return try {
+            manager.socket(parsed.path, socketOptions, setup)
+        } catch (
+            @Suppress("TooGenericExceptionCaught") e: Throwable,
+        ) {
+            manager.close()
+            throw e
+        }
     }
 
     private fun warnIgnoredOptions(
