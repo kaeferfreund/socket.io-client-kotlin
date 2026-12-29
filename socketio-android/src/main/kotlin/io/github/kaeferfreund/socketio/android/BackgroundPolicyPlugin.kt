@@ -38,13 +38,14 @@ internal class BackgroundPolicyPlugin(
         }
         val observer =
             object : DefaultLifecycleObserver {
+                // Cancelled on another thread, the observer stays registered until the main thread gets to it.
                 override fun onStart(owner: LifecycleOwner) {
+                    if (cancelled.get()) return
                     main.removeCallbacks(pause)
                     manager.resume()
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
-                    // Cancelled on another thread, the observer stays registered until the main thread gets to it.
                     if (!cancelled.get()) inBackground()
                 }
             }

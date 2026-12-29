@@ -428,6 +428,21 @@ class AndroidIntegrationTest {
         }
 
     @Test
+    fun aPausedManagerStaysPausedWhenThePolicyIsCancelledOffTheMainThread() =
+        guarded {
+            val lifecycle = TestLifecycleOwner(Lifecycle.State.CREATED)
+            val manager = manager(FakeSocketIOServer(backgroundScope))
+            val handle = BackgroundPolicyPlugin(BackgroundPolicy.DisconnectImmediately) { lifecycle }.attach(manager)
+            runCurrent()
+            assertTrue(manager.isPaused)
+            Thread { handle.cancel() }.apply { start() }.join()
+            lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_START)
+            runCurrent()
+            assertTrue(manager.isPaused)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+
+    @Test
     fun aFailedSetupLeavesNoNetworkCallback() =
         guarded {
             val error = runCatching { manager(FakeSocketIOServer(backgroundScope)) { error("setup") } }.exceptionOrNull()

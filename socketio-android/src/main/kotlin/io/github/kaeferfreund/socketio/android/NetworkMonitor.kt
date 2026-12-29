@@ -106,8 +106,11 @@ internal class NetworkMonitor(
         return Cancellable {
             try {
                 connectivity.unregisterNetworkCallback(callback)
-            } catch (e: IllegalArgumentException) {
-                // already unregistered
+            } catch (
+                @Suppress("TooGenericExceptionCaught") e: RuntimeException,
+            ) {
+                // Already unregistered, or refused like the registration above: closing goes on.
+                logger.log(LogLevel.DEBUG, "network", "the network callback was not unregistered", e)
             }
             networkStatusByManager.remove(manager)
         }
