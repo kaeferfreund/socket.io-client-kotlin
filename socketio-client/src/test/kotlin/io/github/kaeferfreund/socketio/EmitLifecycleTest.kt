@@ -465,7 +465,7 @@ class EmitLifecycleTest {
         }
 
     @Test
-    fun nothingIsSentAfterACollectorDisconnectedInPlace() =
+    fun aCollectorThatDisconnectsDuringAnEmitTakesEffectAfterIt() =
         runClientTest {
             for (retry in listOf(0, 1)) {
                 val h = clientHarness { namespace("/other") }
@@ -481,11 +481,11 @@ class EmitLifecycleTest {
                 socket.timeout(5.seconds).emit("work") { failures += it.exceptionOrNull() }
                 h.settle()
                 assertFalse(socket.connected)
-                assertTrue(h.sentEvents().isEmpty())
+                assertEquals(1, h.sentEvents().size)
                 socket.connect()
                 h.settle()
                 // With retries, the interrupted try is repeated once.
-                assertEquals(retry, h.sentEvents().size)
+                assertEquals(1 + retry, h.sentEvents().size)
                 manager.close()
                 h.settle()
                 assertTrue(failures.single() is SocketDisconnectedException)

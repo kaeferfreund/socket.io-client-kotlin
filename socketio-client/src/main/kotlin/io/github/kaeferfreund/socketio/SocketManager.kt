@@ -17,6 +17,7 @@ import io.github.kaeferfreund.socketio.engineio.parser.EngineIOPacketOptions
 import io.github.kaeferfreund.socketio.parser.SocketIODecoder
 import io.github.kaeferfreund.socketio.parser.SocketIOEncoder
 import io.github.kaeferfreund.socketio.parser.SocketIOPacket
+import io.github.kaeferfreund.socketio.parser.SocketIOPacketType
 import io.github.kaeferfreund.socketio.parser.SocketIOParseException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -134,13 +136,25 @@ public class SocketManager(
             // Not every dispatcher that runs in place supports it.
             private val limited by lazy { dispatcher.limitedParallelism(1) }
 
+            /** Callbacks dispatched and not finished; one that could run in place must not overtake them. */
+            private val waiting = AtomicInteger()
+
             // Asked for every callback: the answer depends on the calling thread.
-            override fun isDispatchNeeded(context: CoroutineContext): Boolean = dispatcher.isDispatchNeeded(context)
+            override fun isDispatchNeeded(context: CoroutineContext): Boolean = waiting.get() > 0 || dispatcher.isDispatchNeeded(context)
 
             override fun dispatch(
                 context: CoroutineContext,
                 block: Runnable,
-            ) = limited.dispatch(context, block)
+            ) {
+                waiting.incrementAndGet()
+                limited.dispatch(context) {
+                    try {
+                        block.run()
+                    } finally {
+                        waiting.decrementAndGet()
+                    }
+                }
+            }
         }
 
     @Volatile private var closed = false
@@ -152,9 +166,9 @@ public class SocketManager(
     internal var terminated = false
         private set
 
-    /** Numbers the connections. Executor only. */
-    internal var connectionCount = 0L
-        private set
+    /** Namespaces that had a session on the current connection, and those that gave up an unanswered CONNECT. Executor only. */
+    private val pastSessions = HashSet<String>()
+    private val givenUpConnects = HashSet<String>()
 
     /** Callbacks of [open] waiting for the attempt in progress. */
     private val openCallbacks = ArrayList<(Throwable?) -> Unit>()
@@ -310,10 +324,11 @@ public class SocketManager(
     ): Socket? {
         var created = false
         val socket =
-            nsps.computeIfAbsent(nsp) {
-                created = true
-                Socket(this, nsp, options)
-            }
+            nsps.compute(nsp) { _, existing ->
+                if (existing != null && reuse) existing.shared = true
+                created = existing == null
+                existing ?: Socket(this, nsp, options)
+            }!!
         if (!created && !reuse) return null
         if (created) {
             try {
@@ -321,9 +336,15 @@ public class SocketManager(
             } catch (
                 @Suppress("TooGenericExceptionCaught") e: Throwable,
             ) {
-                // The caller never gets this socket: a later call creates a new one.
-                nsps.remove(nsp, socket)
-                socket.discard()
+                // The caller never gets this socket: a later call creates a new one. Unless another
+                // caller already has it, for whom it must keep working.
+                val kept = nsps.computeIfPresent(nsp) { _, current -> current.takeIf { it !== socket || it.shared } }
+                if (kept === socket) {
+                    socket.setupDone = true
+                    if (this.options.autoConnect) socket.connect()
+                } else {
+                    socket.discard()
+                }
                 throw e
             }
             socket.setupDone = true
@@ -550,7 +571,6 @@ public class SocketManager(
                 return
             }
         engine = socket
-        connectionCount++
         readyState = ManagerState.OPENING
         skipReconnect = false
         for (nsp in nsps.values) nsp.publishAttempt(running = true)
@@ -636,7 +656,7 @@ public class SocketManager(
                     onclose(DisconnectReason.fromWireValue(it.reason) ?: DisconnectReason.TRANSPORT_CLOSE, it.description)
                 },
                 socket.events.on<EngineEvent.Upgrade, EngineEvent> {
-                    transportFlow.value = it.transport.name
+                    executor.publish(transportFlow, it.transport.name)
                     endUpgradeTrace()
                 },
                 socket.events.on<EngineEvent.Upgrading, EngineEvent> {
@@ -647,9 +667,8 @@ public class SocketManager(
                 // The connection may end while the upgrade is still running.
                 Cancellable(endUpgradeTrace),
             )
-        // A collector may run in place and close the connection.
-        transportFlow.value = socket.transport?.name
-        if (engine === socket && readyState == ManagerState.OPEN) emit(ManagerEvent.Open)
+        executor.publish(transportFlow, socket.transport?.name)
+        emit(ManagerEvent.Open)
     }
 
     private fun ondata(data: EngineIOData) {
@@ -680,7 +699,38 @@ public class SocketManager(
     private fun ondecoded(packet: SocketIOPacket) {
         // nextTick, as in JavaScript: the packet is handled right after the current transport
         // callback, before a close event that was already queued behind it.
-        executor.nextTick { emit(ManagerEvent.Packet(packet)) }
+        executor.nextTick { if (packet.nsp in givenUpConnects) onGivenUpSession(packet) else emit(ManagerEvent.Packet(packet)) }
+    }
+
+    /**
+     * [nsp] no longer waits for the answer to the CONNECT it sent. JavaScript takes that answer for
+     * the next CONNECT: after `disconnect()`, a new `auth` and `connect()`, the socket would use the
+     * session of the old credentials.
+     */
+    internal fun giveUpConnect(nsp: String) {
+        if (readyState == ManagerState.OPEN) givenUpConnects += nsp
+    }
+
+    /** Whether a CONNECT for [nsp] can be sent now; one that was given up is answered first. */
+    internal fun acceptsConnect(nsp: String): Boolean = readyState == ManagerState.OPEN && nsp !in givenUpConnects
+
+    internal fun rememberSession(nsp: String) {
+        pastSessions += nsp
+    }
+
+    /** Whether [nsp] already had a session on this connection, whose last events may still arrive. */
+    internal fun hadSession(nsp: String): Boolean = nsp in pastSessions
+
+    /** Ends the session of a CONNECT that was given up before its answer, then lets the next one start. */
+    private fun onGivenUpSession(packet: SocketIOPacket) {
+        emitToApplication(ManagerEvent.Packet(packet))
+        val accepted = packet.type == SocketIOPacketType.CONNECT
+        if (!accepted && packet.type != SocketIOPacketType.CONNECT_ERROR) return
+        // A listener called above may have closed the connection.
+        if (!givenUpConnects.remove(packet.nsp)) return
+        rememberSession(packet.nsp)
+        if (accepted) packet(SocketIOPacket(SocketIOPacketType.DISCONNECT, packet.nsp), compress = true)
+        nsps[packet.nsp]?.onopen()
     }
 
     /** The current reconnection attempt number, `0` outside reconnection. */
@@ -715,6 +765,8 @@ public class SocketManager(
         reconstructionTimer?.cancel()
         reconstructionTimer = null
         decoder.destroy()
+        pastSessions.clear()
+        givenUpConnects.clear()
     }
 
     /** `_close()`: stop reconnecting and close with `"forced close"`. */
@@ -738,7 +790,7 @@ public class SocketManager(
         }
         backoff.reset()
         readyState = ManagerState.CLOSED
-        transportFlow.value = null
+        executor.publish(transportFlow, null)
         // JavaScript emits "close" again when an already closed manager is closed
         // (for example `disconnect()` while waiting to reconnect); one close per
         // connection is emitted here.
@@ -782,11 +834,8 @@ public class SocketManager(
         }
         reconnectWaitingForNetwork = false
         emit(ManagerEvent.ReconnectAttempt(backoff.attempts))
-        if (skipReconnect) {
-            // A listener stopped the attempt that was just announced.
-            for (socket in nsps.values) socket.publishAttempt(running = false)
-            return
-        }
+        // A listener may have stopped the attempt that was just announced.
+        if (skipReconnect) return
         openOnExecutor { err ->
             if (err != null) {
                 reconnecting = false

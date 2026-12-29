@@ -9,7 +9,6 @@ import io.github.kaeferfreund.socketio.parser.SocketIOPacketType
 import io.github.kaeferfreund.socketio.parser.SocketIOValue
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,17 +70,11 @@ public class Socket internal constructor(
     private var connectGeneration = 0
     private var providerJob: Job? = null
 
-    /**
-     * CONNECTs this socket queued on the current connection that are not answered yet. Usually
-     * one; more when connect() runs again before the answer (as in JavaScript, each is answered).
-     */
-    private var pendingConnects = 0
+    /** Whether the CONNECT this socket sent on the current connection is not answered yet. */
+    private var connectPending = false
 
     /** Counts ended namespace sessions; an acknowledgement belongs to the session it was received in. */
     private var sessionEpoch = 0L
-
-    /** The [SocketManager.connectionCount] of the connection that had the last session. */
-    private var sessionConnection = 0L
 
     /** Whether the setup block of this socket has run; until then only its creator connects it. */
     @Volatile internal var setupDone = false
@@ -271,6 +264,9 @@ public class Socket internal constructor(
         for (packet in queued) if (!packet.reported) intercept { it.onDropped(packet.event, error) }
     }
 
+    /** Whether [SocketManager.socket] returned this socket to a caller other than its creator. */
+    @Volatile internal var shared = false
+
     /** Set when the setup block failed; the socket is no longer part of its manager. */
     @Volatile private var discarded = false
 
@@ -290,9 +286,9 @@ public class Socket internal constructor(
         if (connectedState || terminated) return
         subEvents()
         if (!manager.reconnecting) manager.openOnExecutor(null)
-        // Not while a CONNECT is unanswered. JavaScript sends another one, for which a server
-        // closes the connection, or creates a second session whose requests repeat the first one's ids.
-        if (manager.readyState == SocketManager.ManagerState.OPEN && pendingConnects == 0) onopen()
+        // While the manager is paused or waits for its next attempt, nothing is connecting.
+        if (manager.readyState != SocketManager.ManagerState.CLOSED) publishAttempt(running = true)
+        onopen()
     }
 
     private fun subEvents() {
@@ -304,18 +300,16 @@ public class Socket internal constructor(
                 events.on<ManagerEvent.Packet, ManagerEvent> { onpacket(it.packet) },
                 events.on<ManagerEvent.Error, ManagerEvent> { onerror(it.error) },
                 events.on<ManagerEvent.Close, ManagerEvent> { onclose(it.reason, it.details) },
-                events.on<ManagerEvent.ReconnectAttempt, ManagerEvent> { publishAttempt(running = true) },
             )
         activeView = true
-        publishAttempt(running = true)
     }
 
     /** Publishes that this socket is trying to connect, or that the attempt is over or does not take place. */
     internal fun publishAttempt(running: Boolean) {
         if (running) {
-            if (isActive && !connectedState) stateFlow.value = ConnectionState.Connecting
+            if (isActive && !connectedState) executor.publish(stateFlow, ConnectionState.Connecting)
         } else if (stateFlow.value is ConnectionState.Connecting) {
-            stateFlow.value = lastDisconnected
+            executor.publish(stateFlow, lastDisconnected)
         }
     }
 
@@ -333,7 +327,8 @@ public class Socket internal constructor(
         subs?.forEach(Cancellable::cancel)
         subs = null
         activeView = false
-        pendingConnects = 0
+        if (connectPending) manager.giveUpConnect(namespace)
+        connectPending = false
         endSession()
         cancelProvider()
         manager.destroy()
@@ -345,8 +340,12 @@ public class Socket internal constructor(
         providerJob = null
     }
 
-    private fun onopen() {
-        publishAttempt(running = true)
+    /**
+     * Sends the CONNECT if it is due. Not while one is unanswered or its auth provider runs:
+     * JavaScript sends another one, for which a server closes the connection or creates a second session.
+     */
+    internal fun onopen() {
+        if (!isActive || connectPending || providerJob != null || !manager.acceptsConnect(namespace)) return
         val provider = options.authProvider
         if (provider == null) {
             sendConnectPacket(options.auth)
@@ -354,17 +353,15 @@ public class Socket internal constructor(
         }
         val generation = ++connectGeneration
         val attempt = manager.currentAttempt()
-        // A provider still running for an earlier attempt is not needed any more.
-        providerJob?.cancel()
         providerJob =
             manager.executor.scope.launch {
                 val payload =
                     try {
                         Result.success(provider.provide(attempt))
                     } catch (e: kotlinx.coroutines.CancellationException) {
-                        // Only the cancellation of this attempt stops here; the provider's own timeout
-                        // (withTimeout inside it) is a failure of the provider like any other.
-                        ensureActive()
+                        // Only the cancellation of this attempt stops here; the provider's own (its
+                        // timeout, or cancelling itself) is a failure of the provider like any other.
+                        if (generation != connectGeneration) throw e
                         Result.failure(e)
                     } catch (
                         @Suppress("TooGenericExceptionCaught") e: Exception,
@@ -372,7 +369,9 @@ public class Socket internal constructor(
                         Result.failure(e)
                     }
                 // Resumed on the executor; drop the result if the socket moved on meanwhile.
-                if (generation != connectGeneration || !isActive || manager.readyState != SocketManager.ManagerState.OPEN) return@launch
+                if (generation != connectGeneration) return@launch
+                providerJob = null
+                if (!isActive || manager.readyState != SocketManager.ManagerState.OPEN) return@launch
                 payload.fold(
                     onSuccess = { sendConnectPacket(it) },
                     onFailure = { emitConnectError(AuthProviderException(it)) },
@@ -401,9 +400,9 @@ public class Socket internal constructor(
             } else {
                 data
             }
-        // Counted first: sending may close the transport synchronously (a message larger than the
-        // WebSocket client can queue), and the close resets the count for the next connection.
-        pendingConnects++
+        // Set first: sending may close the transport synchronously (a message larger than the
+        // WebSocket client can queue), and the close resets it for the next connection.
+        connectPending = true
         packet(SocketIOPacket(SocketIOPacketType.CONNECT, namespace, payload), compress = true)
     }
 
@@ -422,7 +421,7 @@ public class Socket internal constructor(
         details: DisconnectDetails?,
     ) {
         lastDisconnected = ConnectionState.Disconnected(reason, details)
-        stateFlow.value = lastDisconnected
+        executor.publish(stateFlow, lastDisconnected)
     }
 
     private fun onclose(
@@ -431,7 +430,7 @@ public class Socket internal constructor(
     ) {
         val wasConnected = connectedState
         connectedState = false
-        pendingConnects = 0
+        connectPending = false
         endSession()
         // The payload would be for a connection that no longer exists.
         cancelProvider()
@@ -441,12 +440,14 @@ public class Socket internal constructor(
         // CONNECT was still pending); here every disconnect follows a connect.
         if (wasConnected) dispatchLifecycle(SocketEvent.Disconnected(reason, details))
         clearAcks()
+        // A listener of another namespace was told first and has opened the next connection.
+        if (manager.readyState == SocketManager.ManagerState.OPENING) publishAttempt(running = true)
     }
 
     /**
      * The namespace session ended: acknowledgements received in it are no longer answered, and
      * events that arrived before its CONNECT are dropped. JavaScript keeps both, so an answer could
-     * reach the next session — which numbers its own requests from 0 again — and a stale event
+     * reach the next session, where its id can belong to another request, and a stale event
      * could be delivered after the next CONNECT, possibly of another user.
      */
     private fun endSession() {
@@ -505,8 +506,8 @@ public class Socket internal constructor(
                 // release the send buffer) while the auth provider is still running or after it
                 // failed, nor connect it more often than it asked. An empty (v2.x) CONNECT is such
                 // an answer too.
-                if (pendingConnects == 0) return ignoreUnrequested("CONNECT")
-                pendingConnects--
+                if (!connectPending) return ignoreUnrequested("CONNECT")
+                connectPending = false
                 val data = packet.data as? SocketIOValue.Object
                 val sid = data?.get("sid")?.string
                 if (sid != null && sid.isNotEmpty()) {
@@ -525,13 +526,19 @@ public class Socket internal constructor(
 
             SocketIOPacketType.ACK, SocketIOPacketType.BINARY_ACK -> onack(packet)
 
-            SocketIOPacketType.DISCONNECT -> ondisconnect()
+            SocketIOPacketType.DISCONNECT -> {
+                // The end of the last session; the next one is only beginning. JavaScript stops that one.
+                if (!connectedState && manager.hadSession(namespace)) return ignoreUnrequested("DISCONNECT")
+                destroy()
+                onclose(DisconnectReason.IO_SERVER_DISCONNECT, null)
+            }
 
             SocketIOPacketType.CONNECT_ERROR -> {
                 // A server sends CONNECT_ERROR only to refuse a CONNECT. JavaScript accepts it at any
                 // time; on a connected socket it destroys the socket but leaves it marked as connected,
                 // so connect() does nothing any more and acknowledgements never fail.
-                if (pendingConnects == 0) return ignoreUnrequested("CONNECT_ERROR")
+                if (!connectPending) return ignoreUnrequested("CONNECT_ERROR")
+                connectPending = false
                 destroy()
                 val data = packet.data
                 val error =
@@ -542,7 +549,7 @@ public class Socket internal constructor(
                     }
                 error.isServerRefusal = true
                 lastDisconnected = ConnectionState.Disconnected()
-                stateFlow.value = lastDisconnected
+                executor.publish(stateFlow, lastDisconnected)
                 emitConnectError(error)
             }
         }
@@ -561,7 +568,7 @@ public class Socket internal constructor(
         val event = IncomingEvent(name, items.drop(1), ack)
         if (connectedState) {
             emitEvent(event)
-        } else if (sessionConnection == manager.connectionCount) {
+        } else if (manager.hadSession(namespace)) {
             // Sent before the server saw the DISCONNECT of the last session; the first packet of the
             // next one is its CONNECT. JavaScript delivers it to the new session.
             ignoreUnrequested("EVENT")
@@ -653,11 +660,10 @@ public class Socket internal constructor(
         pid = newPid
         if (!connectedState) repeatInterruptedTry()
         connectedState = true
-        sessionConnection = manager.connectionCount
-        // Taken before anything is published: a collector of a flow may run in place and disconnect.
+        manager.rememberSession(namespace)
         val session = sessionEpoch
-        stateFlow.value = ConnectionState.Connected(id, recoveredState)
-        if (session == sessionEpoch) emitBuffered(session)
+        executor.publish(stateFlow, ConnectionState.Connected(id, recoveredState))
+        emitBuffered(session)
         // A listener called above may have disconnected: "connect" must not follow "disconnect".
         if (session == sessionEpoch) drainQueue()
         if (session == sessionEpoch) dispatchLifecycle(SocketEvent.Connected(id, recoveredState))
@@ -684,11 +690,7 @@ public class Socket internal constructor(
             notifyOutgoingListeners(item.event)
             if (session != sessionEpoch || !removeBuffered(key)) continue
             updatePending()
-            if (session == sessionEpoch) {
-                transmit(item.packet, item.compress, item.event, report = true)
-            } else {
-                intercept { it.onDropped(item.event, SocketDisconnectedException()) }
-            }
+            transmit(item.packet, item.compress, item.event, report = true)
         }
     }
 
@@ -711,11 +713,6 @@ public class Socket internal constructor(
         } else if (report) {
             intercept { it.onDropped(event, SocketDisconnectedException()) }
         }
-    }
-
-    private fun ondisconnect() {
-        destroy()
-        onclose(DisconnectReason.IO_SERVER_DISCONNECT, null)
     }
 
     private fun packet(
@@ -833,11 +830,6 @@ public class Socket internal constructor(
             id = ids++
             registerAckCallback(id, ack, withError, flags.timeout, outgoing)
             handle?.bind(this, id)
-        }
-        if (id != null && id !in acks) {
-            // A collector of the pending counts disconnected in place, which failed the acknowledgement.
-            if (!flags.fromQueue) intercept { it.onDropped(outgoing, SocketDisconnectedException()) }
-            return
         }
         val packet = SocketIOPacket(SocketIOPacketType.EVENT, namespace, data, id)
         val isTransportWritable = manager.engine?.transport?.writable == true
@@ -1064,8 +1056,8 @@ public class Socket internal constructor(
     }
 
     private fun updatePending() {
-        pendingFlow.value = sendBuffer.size + queue.size
-        pendingAcksFlow.value = acks.size
+        executor.publish(pendingFlow, sendBuffer.size + queue.size)
+        executor.publish(pendingAcksFlow, acks.size)
     }
 
     private fun dispatchLifecycle(event: SocketEvent) {

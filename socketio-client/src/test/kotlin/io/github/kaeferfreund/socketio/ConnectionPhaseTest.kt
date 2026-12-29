@@ -212,7 +212,7 @@ class ConnectionPhaseTest {
             socket.connect()
             h.settle()
             assertFalse(socket.connected)
-            assertEquals(listOf("disconnect"), log)
+            assertEquals(listOf("connect", "disconnect"), log)
         }
 
     @Test
@@ -640,7 +640,24 @@ class ConnectionPhaseTest {
             advanceTimeBy(60.seconds)
             h.settle()
             assertFalse(manager.reconnecting)
+            // Turned off while the third automatic attempt is opening: the backoff starts over later.
+            manager.reconnection = true
             stopAt = ManagerEvent.Ping::class.java
+            manager.open()
+            h.settle()
+            val delays = ArrayList<Int>()
+            val counting = manager.on<ManagerEvent.ReconnectAttempt> { delays += it.attempt }
+            manager.on<ManagerEvent.ReconnectAttempt> { if (it.attempt == 3) manager.executor.post { manager.reconnection = false } }
+            h.server.engine.stall = { delays.size == 3 }
+            advanceTimeBy(10.seconds)
+            h.settle()
+            assertEquals(listOf(1, 2, 3), delays)
+            advanceTimeBy(60.seconds)
+            h.settle()
+            assertFalse(manager.reconnecting)
+            assertEquals(0, manager.currentAttempt())
+            counting.cancel()
+            h.server.engine.stall = { false }
             manager.reconnection = true
             manager.open()
             h.settle()
