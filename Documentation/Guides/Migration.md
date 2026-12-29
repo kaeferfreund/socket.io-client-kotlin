@@ -7,6 +7,14 @@ library. Both speak the Socket.IO 4 protocol, so the server does not change. The
 API does: payloads are `SocketIOValue`s instead of `org.json`, times are
 `Duration`s, and callbacks arrive on the main thread.
 
+The Java client still works but gets few updates. Checked on 2026-12-29: the last
+commits to [socket.io-client-java](https://github.com/socketio/socket.io-client-java/commit/eb438de0f7038a075db4c7eff53fd0e7f13116ce)
+and [engine.io-client-java](https://github.com/socketio/engine.io-client-java/commit/5d02ea0cedb8ed8e959fa839b5609e5bb0c809e2)
+date from 2025-08-11 and only maintain CI. The latest releases are
+[2.1.2 (2025-02-18)](https://github.com/socketio/socket.io-client-java/releases/tag/socket.io-client-2.1.2)
+and [2.1.0 (2022-07-10)](https://github.com/socketio/engine.io-client-java/releases/tag/engine.io-client-2.1.0).
+This says nothing about the maintainers' future plans.
+
 ## Dependencies
 
 ```kotlin

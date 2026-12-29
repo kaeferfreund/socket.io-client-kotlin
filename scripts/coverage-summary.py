@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize Kover XML reports as the coverage numbers README.md quotes.
+"""Summarize Kover XML reports as the coverage numbers that Documentation/ReviewEvidence quotes.
 
     python3 scripts/coverage-summary.py --jvm build/reports/kover/report.xml \\
         --android socketio-android/build/reports/kover/report.xml --out coverage.json

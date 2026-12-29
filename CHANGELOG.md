@@ -6,20 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## 18.0.0 — 2026-12-29
 
-Updates OkHttp, the AndroidX libraries, Kotlin and the build tools; OkHttp now
-blocks compromised certificates. The version number now matches the Swift client
-18.0.0. The public API and the behaviour of the client are unchanged from 17.2.0.
-The one breaking change concerns apps that use `socketio-serialization` with
-Kotlin 2.2.
+Security and maintenance release. For most apps the upgrade is only the new
+version number: the public API is the same as in 17.2.0, and events, connections
+and acknowledgements behave as before.
+
+**Check before you upgrade:** apps that use `socketio-serialization` need Kotlin
+2.3 or newer.
 
 ### Breaking changes
 
-- **`socketio-serialization` needs Kotlin 2.3 or newer.** It uses
-  kotlinx.serialization 1.13 (from 1.11) and the Kotlin 2.4.10 standard library
-  that version declares, which the Kotlin 2.2 compiler cannot read. Kotlin 2.2
-  was never documented as supported for this module, but worked until 17.2.0.
-  Migration: update the app to Kotlin 2.3 or newer, or stay on 17.2.0. The other
-  modules still work with Kotlin 2.2, the version AGP 9 bundles.
+- **`socketio-serialization` needs Kotlin 2.3 or newer.** kotlinx.serialization
+  1.13 and its standard library cannot be read by the Kotlin 2.2 compiler. Update
+  the app to Kotlin 2.3 or newer, or stay on 17.2.0. All other modules still work
+  with Kotlin 2.2, the version that AGP 9 bundles.
 
 ### Security
 
@@ -27,18 +26,32 @@ Kotlin 2.2.
   certificates. This protects JVMs and Android devices without Google Play
   Services; devices with Play Services received the block from Google.
 
+### Fixed
+
+- `tracing = true` now also records sections on Android 8 and 9. Before, they were
+  missing in Perfetto unless another part of the app had called
+  `androidx.tracing.Trace.isEnabled()`.
+
 ### Dependencies
 
-- `socketio-android` uses `androidx.tracing` 2.0.5 (from 1.3.0) and
-  `androidx.lifecycle` 2.11.1 (from 2.11.0).
+| Module | Dependency | 17.2.0 | 18.0.0 |
+| --- | --- | --- | --- |
+| `socketio-okhttp` | OkHttp | 5.5.0 | 5.5.1 |
+| `socketio-android` | `androidx.tracing` | 1.3.0 | 2.0.5 |
+| `socketio-android` | `androidx.lifecycle` | 2.11.0 | 2.11.1 |
+| `socketio-serialization` | kotlinx.serialization | 1.11.0 | 1.13.0 |
 
-### Build
+The library is built with Kotlin 2.5.0, still for language and API version 2.2.
 
-- Built with Kotlin 2.5.0, still for language and API version 2.2.
-- The Maven POM of `socketio-serialization` names the standard library that
-  kotlinx.serialization needs, instead of the older 2.2.20. Maven still picks
-  2.2.20 if another module of this library is declared before it; declare
-  `kotlin-stdlib` yourself to be sure.
+With Maven, `socketio-serialization` can end up with the too old `kotlin-stdlib`
+2.2.20 if another module of this library is declared before it. Declare
+`kotlin-stdlib` 2.4.10 yourself to be sure. Gradle picks the right version.
+
+### Version number
+
+This client and the
+[Swift client](https://github.com/kaeferfreund/socket.io-client-swift) now carry the
+same version number.
 
 ## 17.2.0 — 2026-11-21
 
