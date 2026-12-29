@@ -92,7 +92,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("io.github.kaeferfreund.socketio:socketio-android:17.2.0")
+    implementation("io.github.kaeferfreund.socketio:socketio-android:18.0.0")
 }
 ```
 
@@ -113,9 +113,8 @@ Releases are published to Maven Central; GitHub Packages carries the same
 versions. 17.0.0 is only on GitHub Packages.
 The Swift client
 [kaeferfreund/socket.io-client-swift](https://github.com/kaeferfreund/socket.io-client-swift)
-is currently versioned separately, so the numbers differ: Kotlin 17.2 and Swift 18.0
-apply the same redirect and cookie rules. From the next major release on, both
-clients will carry the same version number. A version requirement installs a **published release**, not the development
+carries the same version number since 18.0.0. Before that the numbers differed: Kotlin
+17.2 and Swift 18.0 apply the same redirect and cookie rules. A version requirement installs a **published release**, not the development
 branch you are viewing; to try that, run `./gradlew publishToMavenLocal`, add
 `mavenLocal()` to the repositories and depend on the `VERSION_NAME` in
 `gradle.properties`.
