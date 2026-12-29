@@ -19,6 +19,7 @@ import io.github.kaeferfreund.socketio.engineio.parser.EngineIOParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Duration
@@ -437,6 +438,9 @@ public class FakeEngineServer(
         /** Frames the client sent, in order. */
         public val frames: MutableList<EngineIOData> = ArrayList()
 
+        /** The frames still on their way to the server. */
+        private val receiving = CopyOnWriteArrayList<Job>()
+
         internal fun open(headers: List<Pair<String, String>>) {
             open = true
             listener.onOpen(headers)
@@ -507,32 +511,34 @@ public class FakeEngineServer(
             val packet = EngineIOParser.decodePacket(data)
             val session = session ?: return
             // Frames written before a close are still processed, as TCP delivers them in order.
-            scope.launch {
-                if (latency.isPositive()) delay(latency)
-                if (probing) {
-                    when {
-                        packet.type == EngineIOPacketType.PING && packet.text == "probe" -> {
-                            deliverPacket(EngineIOPacket(EngineIOPacketType.PONG, probeAnswer))
-                            // Release the pending long poll so the client can pause polling.
-                            if (releasePollOnProbe) session.sendPacket(EngineIOPacket(EngineIOPacketType.NOOP))
-                        }
+            receiving.removeIf(Job::isCompleted)
+            receiving +=
+                scope.launch {
+                    if (latency.isPositive()) delay(latency)
+                    if (probing) {
+                        when {
+                            packet.type == EngineIOPacketType.PING && packet.text == "probe" -> {
+                                deliverPacket(EngineIOPacket(EngineIOPacketType.PONG, probeAnswer))
+                                // Release the pending long poll so the client can pause polling.
+                                if (releasePollOnProbe) session.sendPacket(EngineIOPacket(EngineIOPacketType.NOOP))
+                            }
 
-                        packet.type == EngineIOPacketType.UPGRADE -> {
-                            probing = false
-                            session.received.add(packet)
-                            session.probe = null
-                            session.webSocket = this@FakeWebSocket
-                            session.transport = "websocket"
-                            session.outbox.forEach(::deliverPacket)
-                            session.outbox.clear()
-                        }
+                            packet.type == EngineIOPacketType.UPGRADE -> {
+                                probing = false
+                                session.received.add(packet)
+                                session.probe = null
+                                session.webSocket = this@FakeWebSocket
+                                session.transport = "websocket"
+                                session.outbox.forEach(::deliverPacket)
+                                session.outbox.clear()
+                            }
 
-                        else -> session.close("transport error", sendClosePacket = false)
+                            else -> session.close("transport error", sendClosePacket = false)
+                        }
+                    } else {
+                        session.onPacket(packet)
                     }
-                } else {
-                    session.onPacket(packet)
                 }
-            }
         }
 
         override fun send(
@@ -557,9 +563,10 @@ public class FakeEngineServer(
 
         @InternalSocketIOApi
         override fun whenRead(read: () -> Unit): Boolean {
+            val earlier = receiving.toList()
             scope.launch {
-                // There and back.
-                if (latency.isPositive()) delay(latency * 2)
+                earlier.joinAll()
+                if (latency.isPositive()) delay(latency)
                 if (!closed) read()
             }
             return true

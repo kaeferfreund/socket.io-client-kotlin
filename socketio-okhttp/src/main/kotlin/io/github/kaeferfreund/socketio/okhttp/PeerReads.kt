@@ -123,9 +123,11 @@ internal class PeerReads(
             var due = false
             while (true) {
                 val request = requests.peek()?.takeIf { it.messages <= written } ?: break
-                pings += Ping(id, request.read)
-                requests.remove(request)
-                due = true
+                // Not when whenRead() has just taken it back.
+                if (requests.remove(request)) {
+                    pings += Ping(id, request.read)
+                    due = true
+                }
             }
             if (!due) return false
             nextId++
@@ -149,9 +151,13 @@ internal class PeerReads(
             return count
         }
 
-        /** A peer may answer only the latest of several pings. The pongs of OkHttp's own pings are empty. */
+        /**
+         * A peer may answer only the latest of several pings, or send a pong nobody asked for.
+         * The pongs of OkHttp's own pings are empty.
+         */
         private fun onPong(payload: ByteString) {
             val id = payload.utf8().toLongOrNull() ?: return
+            if (pings.none { it.id == id }) return
             while (true) {
                 val ping = pings.peek()?.takeIf { it.id <= id } ?: return
                 pings.remove(ping)

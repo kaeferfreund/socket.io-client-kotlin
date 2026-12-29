@@ -30,7 +30,7 @@ internal class HoldingProxy(
         val upstream = Socket(InetAddress.getLoopbackAddress(), upstreamPort)
         sockets += listOf(client, upstream)
         val held = LinkedBlockingQueue<ByteArray>()
-        pump(client) { held += it }
+        pump(client, upstream) { held += it }
         run {
             while (true) {
                 val first = held.poll(1, TimeUnit.MINUTES) ?: return@run
@@ -40,18 +40,19 @@ internal class HoldingProxy(
             }
         }
         val output = client.getOutputStream()
-        pump(upstream) { output.write(it) }
+        pump(upstream, client) { output.write(it) }
     }
 
-    /** Passes on what [from] receives; an end on either side closes everything. */
+    /** Passes on what [from] receives; its end closes the [other] side too. */
     private fun pump(
         from: Socket,
+        other: Socket,
         to: (ByteArray) -> Unit,
     ) = run {
         val buffer = ByteArray(65_536)
         while (true) {
             val count = from.getInputStream().read(buffer)
-            if (count < 0) return@run close()
+            if (count < 0) return@run other.close()
             to(buffer.copyOf(count))
         }
     }
