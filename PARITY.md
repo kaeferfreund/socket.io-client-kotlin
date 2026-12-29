@@ -180,7 +180,9 @@ and do not change a certified assertion:
   - Each packet of a polling response is handled completely, listeners included,
     before the next one, and a namespace that reconnects on the same connection drops
     what arrives before its new CONNECT, so an event of the old session cannot reach
-    the new one.
+    the new one. A session whose CONNECT was given up before the answer came is
+    ended on the server before the next CONNECT is sent, and the end of an old
+    session does not stop the new attempt.
   - With `retries`, a try starts only while the heartbeat is valid, and a try in
     flight is not sent a second time.
   - A connection that ends before it opened fails the attempt at once, and

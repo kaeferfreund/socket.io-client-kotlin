@@ -43,6 +43,9 @@ as in 17.2.0.
 - Calling `connect()` twice in quick succession, or right after `manager.socket()`,
   created two sessions on the server and could leave a socket that looked connected
   but no longer received anything. Only one CONNECT is sent now.
+- After a `disconnect()` before the server had answered, the next `connect()` could end
+  up in the old session, for example that of the previous user. The old session is now
+  ended first.
 - With `rememberUpgrade` and `tryAllTransports`, a failing WebSocket did not fall back
   to polling. This includes a WebSocket that is closed before the handshake.
 - `socket.state` follows every attempt: it no longer stays at `Connecting` after a
@@ -56,9 +59,11 @@ as in 17.2.0.
   be sent twice, because OkHttp repeats such requests. The server then handled the same events twice.
 - With `retries`, an emit after standby or in a `connect` listener could be sent twice.
 - A listener that disconnected and reconnected could receive an event of the old
-  session in the new one.
-- With a `callbackDispatcher` that has several threads, listeners could run out of
-  order.
+  session in the new one, or lose the new one when the server ended the old session.
+- With a `callbackDispatcher` that has several threads, or that runs some callbacks in
+  place, listeners could run out of order.
+- A `Flow` collector on `Dispatchers.Unconfined` that disconnected or closed the client
+  could leave a connection open or an emit without an answer.
 - An acknowledgement stays usable when `ack.send` rejects one of its arguments.
 - The outgoing interceptor now reports `onBuffered` and `onDropped` with `retries` too.
 

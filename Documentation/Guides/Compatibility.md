@@ -87,9 +87,11 @@ is unchanged:
 | An acknowledgement for an emit that is still in the send buffer, or a volatile emit that was dropped | Completes the callback | Ignored; the callback waits for the real answer or its timeout |
 | A namespace CONNECT with a session id that answers no CONNECT of this socket (for example while the auth provider is still running) | Connects the namespace | Ignored |
 | A namespace CONNECT_ERROR, or a CONNECT without a session id (a v2.x server), that answers no CONNECT of this socket (for example on a connected socket) | Emits `connect_error`; CONNECT_ERROR also destroys the socket but leaves it marked as connected, so `connect()` does nothing | Ignored |
-| `event.ack.send(…)` after the connection that delivered the event closed | Sent on the current connection | Not sent: the new server session numbers its requests from 0 again |
+| `event.ack.send(…)` after the connection that delivered the event closed | Sent on the current connection | Not sent: after a server restart, or on another server node, the same id can belong to a different request |
 | Events received before a CONNECT on a connection that then closed | Delivered after the next CONNECT | Dropped |
-| `connect()` while a CONNECT of the socket is unanswered (called twice, or right after `manager.socket()` on an open connection) | Sends another CONNECT. The server creates a second session or closes the connection | No second CONNECT |
+| `connect()` while a CONNECT of the socket is unanswered (called twice, or right after `manager.socket()` on an open connection) | Sends another CONNECT. The server creates a second session or closes the connection | No second CONNECT, and a running auth provider is not called again |
+| `disconnect()` before the server answered the CONNECT, while another namespace keeps the connection open | The session stays on the server. After `connect()`, possibly with another `auth`, its answer counts for the new CONNECT | The session is ended as soon as the server confirms it; the next CONNECT is sent after that and gets its own session |
+| The server ends the old session after `disconnect()` and `connect()` | Ends the new attempt too | Ignored |
 | Events that arrive on the same connection after `disconnect()` and `connect()` but before the new CONNECT | Delivered to the new session | Dropped; they belong to the old session |
 | `SocketIO.io` called from several threads for one namespace | Not possible (single-threaded) | Only one caller gets the cached manager; the others get a new connection, as a later call does |
 
