@@ -475,6 +475,30 @@ class AndroidIntegrationTest {
     }
 
     @Test
+    @Config(shadows = [KeepingConnectivityManager::class])
+    fun aNetworkCallbackThatAndroidKeepsDoesNothingAfterClose() =
+        guarded {
+            val manager = manager(FakeSocketIOServer(backgroundScope))
+            manager.socket("/")
+            runCurrent()
+            val status = manager.networkStatus!!
+            val before = status.value
+            manager.close()
+            runCurrent()
+            assertTrue(manager.executor.isShutdown)
+            val callback = networkCallbacks().single()
+            callback.onLost(connectivity().activeNetwork!!)
+            callback.onAvailable(ShadowNetwork.newInstance(4711))
+            assertEquals(before, status.value)
+        }
+
+    @Implements(ConnectivityManager::class)
+    class KeepingConnectivityManager : ShadowConnectivityManager() {
+        @Implementation
+        override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback): Unit = throw SecurityException("no")
+    }
+
+    @Test
     fun savesEntriesWithAnyNameAndKeepsTheirOrder() {
         val entries = mapOf("z" to "1", "socketio.order" to "2", "a" to "3")
         val restored = SavedSocketConfig.fromBundle(Bundle(SavedSocketConfig("https://example.com", query = entries, extraHeaders = entries).toBundle()))!!
