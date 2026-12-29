@@ -1,12 +1,14 @@
 package io.github.kaeferfreund.socketio.android
 
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import android.os.Looper
 import android.os.Parcel
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.tracing.Trace
 import io.github.kaeferfreund.socketio.ConnectionState
 import io.github.kaeferfreund.socketio.SocketManager
 import io.github.kaeferfreund.socketio.SocketManagerOptions
@@ -17,6 +19,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -73,6 +76,17 @@ class DeviceIntegrationTest {
             val binary = withTimeout(10.seconds) { socket.emitWithAck("parity-binary", byteArrayOf(1, 2, 3)) }
             assertTrue(byteArrayOf(1, 2, 3).contentEquals(binary[0].bytes))
         }
+
+    // Before API 29, androidx.tracing passes the tag it keeps in this field to Android, which
+    // drops sections with tag 0. The field stays 0 until something calls Trace.isEnabled().
+    @Test
+    fun theTracerSetsTheTraceTagThatOldAndroidVersionsNeed() {
+        AndroidTracer.beginAsyncSection("socket.io connect", 1)
+        AndroidTracer.endAsyncSection("socket.io connect", 1)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) return
+        val tag = Trace::class.java.getDeclaredField("traceTagApp").apply { isAccessible = true }.getLong(null)
+        assertNotEquals(0L, tag)
+    }
 
     @Test
     fun pollingOnlyWorksThroughTheBoundNetwork() =

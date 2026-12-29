@@ -57,6 +57,12 @@ public class AndroidLogger(
 
 /** Emits connect, upgrade and acknowledgement sections to Perfetto through `androidx.tracing`. */
 public object AndroidTracer : SocketTracer {
+    init {
+        // Before API 29, androidx.tracing looks up the app's trace tag only in isEnabled().
+        // Without the tag, Android drops every asynchronous section.
+        Trace.isEnabled()
+    }
+
     override fun beginAsyncSection(
         name: String,
         cookie: Int,
