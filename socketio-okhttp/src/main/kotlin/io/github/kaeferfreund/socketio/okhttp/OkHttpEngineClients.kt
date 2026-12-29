@@ -412,8 +412,14 @@ public class OkHttpEngineClients(
         private val pinner: CertificatePinner,
     ) : Interceptor {
         override fun intercept(chain: Interceptor.Chain): Response {
-            val first = chain.request()
+            var first = chain.request()
             val polling = first.tag(PollingRequest::class.java)
+            // An interceptor of the application may have wrapped the body, which hides isOneShot().
+            val body = first.body
+            if (polling != null && body != null && body !is PacketBody) {
+                polling.packets = PacketBody(body)
+                first = first.newBuilder().method(first.method, polling.packets).build()
+            }
             var response = chain.proceed(first)
             if (polling == null || !followRedirects) return response
             var followUps = 0

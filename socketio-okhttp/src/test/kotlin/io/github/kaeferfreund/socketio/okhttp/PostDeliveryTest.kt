@@ -90,13 +90,15 @@ class PostDeliveryTest {
     @Test
     fun aPostWhosePooledConnectionBreaksIsNotSentAgain() {
         answer = { number -> if (number == 1) null else OK }
-        val clients = client()
-        assertEquals(200, execute(clients, "GET").getOrThrow().status)
-        assertTrue(execute(clients, "POST").exceptionOrNull() is IOException)
-        assertEquals(listOf(BODY), posts)
-        // The client itself stays usable.
-        assertEquals(200, execute(clients, "POST").getOrThrow().status)
-        assertEquals(listOf(BODY, BODY), posts)
+        for (clients in listOf(client(), client { addInterceptor(wrapping) })) {
+            posts.clear()
+            assertEquals(200, execute(clients, "GET").getOrThrow().status)
+            assertTrue(execute(clients, "POST").exceptionOrNull() is IOException)
+            assertEquals(listOf(BODY), posts)
+            // The client itself stays usable.
+            assertEquals(200, execute(clients, "POST").getOrThrow().status)
+            assertEquals(listOf(BODY, BODY), posts)
+        }
     }
 
     @Test
@@ -135,6 +137,22 @@ class PostDeliveryTest {
         const val OK = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
         const val UNAUTHORIZED = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\n\r\n"
 
+        /** Replaces the body by one that passes the bytes on, and nothing else. */
+        val wrapping =
+            Interceptor { chain ->
+                val request = chain.request()
+                val body = request.body ?: return@Interceptor chain.proceed(request)
+                val wrapped =
+                    object : RequestBody() {
+                        override fun contentType() = body.contentType()
+
+                        override fun contentLength() = body.contentLength()
+
+                        override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+                    }
+                chain.proceed(request.newBuilder().method(request.method, wrapped).build())
+            }
+
         val credentials =
             Authenticator { _, response ->
                 response.request
@@ -149,12 +167,14 @@ class PostDeliveryTest {
     fun aServerThatIsBusyDoesNotGetThePostTwice() {
         // OkHttp repeats a 408, and a 503 with "Retry-After: 0"; a proxy may answer so for a request it passed on.
         for (status in listOf("408 Request Timeout", "503 Service Unavailable")) {
-            posts.clear()
             answer = { number -> if (number == 1) "HTTP/1.1 $status\r\nRetry-After: 0\r\nContent-Length: 0\r\n\r\n" else OK }
-            val clients = client()
-            execute(clients, "GET")
-            assertEquals(status.take(3).toInt(), execute(clients, "POST").getOrThrow().status)
-            assertEquals(listOf(BODY), posts)
+            // An interceptor of the application may hide that the body can be sent only once.
+            for (clients in listOf(client(), client { addInterceptor(wrapping) }, client { addNetworkInterceptor(wrapping) })) {
+                posts.clear()
+                execute(clients, "GET")
+                assertEquals(status.take(3).toInt(), execute(clients, "POST").getOrThrow().status)
+                assertEquals(listOf(BODY), posts)
+            }
         }
     }
 
@@ -197,21 +217,11 @@ class PostDeliveryTest {
                 response.request.body!!.writeTo(okio.Buffer())
                 credentials.authenticate(route, response)
             }
-        val wrapping =
-            Interceptor { chain ->
-                val request = chain.request()
-                val body = request.body ?: return@Interceptor chain.proceed(request)
-                val wrapped =
-                    object : RequestBody() {
-                        override fun contentType() = body.contentType()
-
-                        override fun contentLength() = body.contentLength()
-
-                        override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
-                    }
-                chain.proceed(request.newBuilder().method(request.method, wrapped).build())
-            }
-        for (clients in listOf(client { authenticator(signing) }, client { authenticator(credentials).addNetworkInterceptor(wrapping) })) {
+        for (clients in listOf(
+            client { authenticator(signing) },
+            client { authenticator(credentials).addNetworkInterceptor(wrapping) },
+            client { authenticator(credentials).addInterceptor(wrapping) },
+        )) {
             posts.clear()
             answer = { number -> if (number == 1) UNAUTHORIZED else OK }
             assertEquals(200, execute(clients, "POST").getOrThrow().status)
