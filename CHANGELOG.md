@@ -4,7 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 18.1.0 — 2026-12-29
+
+Fixes for apps that use several namespaces on one connection, or that switch users
+without restarting. The upgrade is only the new version number: the public API is
+the same as in 18.0.0.
 
 ### Fixed
 
