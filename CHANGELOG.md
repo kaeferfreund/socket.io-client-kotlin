@@ -11,9 +11,9 @@ All notable changes to this project are documented here. The format follows
 - **Leaving a namespace and joining it again at once no longer costs the connection.**
   `socket.disconnect().connect()` while another namespace was in use could make the
   server close the connection for all of them; with polling, right after an emit, it
-  always did. With polling, the next CONNECT now follows the server's answer to the
-  DISCONNECT. A WebSocket has no such answer; there it follows 50 ms later, and tests
-  that rejoin a namespace in virtual time have to advance it by that much.
+  always did. The next CONNECT now waits until the server has read the DISCONNECT: with
+  polling for the answer to the request, on a WebSocket for the pong to a ping. That
+  takes one round trip.
 - A namespace that was left before the server answered its CONNECT could never be
   joined again on that connection when the answer did not come. The wait now ends
   after the connection timeout.

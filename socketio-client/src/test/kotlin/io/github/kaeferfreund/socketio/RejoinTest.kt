@@ -1,5 +1,10 @@
 package io.github.kaeferfreund.socketio
 
+import io.github.kaeferfreund.socketio.engineio.EngineClients
+import io.github.kaeferfreund.socketio.engineio.EngineWebSocketClient
+import io.github.kaeferfreund.socketio.engineio.EngineWebSocketConnection
+import io.github.kaeferfreund.socketio.engineio.EngineWebSocketListener
+import io.github.kaeferfreund.socketio.engineio.EngineWebSocketRequest
 import io.github.kaeferfreund.socketio.engineio.parser.EngineIOData
 import io.github.kaeferfreund.socketio.parser.SocketIOPacketType
 import io.github.kaeferfreund.socketio.testing.FakeEngineServer
@@ -52,24 +57,81 @@ class RejoinTest {
 
     // ---- The pause after a DISCONNECT -------------------------------------------------------
 
+    /** The WebSockets of [h], but without [EngineWebSocketConnection.whenRead] unless [asks] answers. */
+    private class WebSockets(
+        private val h: ClientHarness,
+        private val asks: ((() -> Unit) -> Boolean)?,
+    ) : EngineWebSocketClient {
+        override fun connect(
+            request: EngineWebSocketRequest,
+            listener: EngineWebSocketListener,
+        ): EngineWebSocketConnection {
+            val connection =
+                h.server.clients.webSocket!!
+                    .connect(request, listener)
+            return object : EngineWebSocketConnection by connection {
+                override fun whenRead(read: () -> Unit): Boolean = asks?.invoke(read) ?: false
+            }
+        }
+    }
+
     @Test
-    fun onAWebSocketTheNextConnectWaitsForThePause() =
+    fun onAWebSocketTheNextConnectWaitsUntilTheServerHasReadTheDisconnect() =
         runClientTest {
             val h = clientHarness { namespace("/a") }
-            val manager = h.manager { transports = listOf("websocket") }
+            val reads = ArrayList<() -> Unit>()
+            val manager =
+                h.manager {
+                    transports = listOf("websocket")
+                    timeout = 5.seconds
+                    clients = EngineClients(null, WebSockets(h, reads::add))
+                }
             val main = manager.socket("/")
             val socket = manager.socket("/a")
             h.settle()
             val first = socket.id
             socket.disconnect().connect()
-            h.settle()
+            advance(h, 4.seconds)
             assertEquals(listOf(SocketIOPacketType.CONNECT, SocketIOPacketType.DISCONNECT), h.packetsForA())
             assertEquals(ConnectionState.Connecting, socket.state.value)
+            reads.single()()
+            h.settle()
+            assertTrue(socket.connected && main.connected)
+            assertTrue(first != socket.id)
+            // A server that does not tell holds the namespace back for the timeout only.
+            socket.disconnect().connect()
+            advance(h, 5.seconds - 1.milliseconds)
+            assertFalse(socket.connected)
+            advance(h, 1.milliseconds)
+            assertTrue(socket.connected)
+            // Too late: this answer is not about the next DISCONNECT.
+            socket.disconnect().connect()
+            h.settle()
+            reads[1]()
+            h.settle()
+            assertFalse(socket.connected)
+            reads[2]()
+            h.settle()
+            assertTrue(socket.connected)
+        }
+
+    @Test
+    fun aWebSocketClientThatCannotTellGetsAPause() =
+        runClientTest {
+            val h = clientHarness { namespace("/a") }
+            val manager =
+                h.manager {
+                    transports = listOf("websocket")
+                    clients = EngineClients(null, WebSockets(h, null))
+                }
+            manager.socket("/")
+            val socket = manager.socket("/a")
+            h.settle()
+            socket.disconnect().connect()
             advance(h, 49.milliseconds)
             assertFalse(socket.connected)
             advance(h, 1.milliseconds)
-            assertTrue(socket.connected && main.connected)
-            assertTrue(first != socket.id)
+            assertTrue(socket.connected)
         }
 
     @Test
@@ -142,10 +204,12 @@ class RejoinTest {
             manager.socket("/")
             h.settle()
             val socket = manager.socket("/a")
+            h.server.engine.latency = 100.milliseconds
             socket.disconnect().connect()
-            h.settle()
+            // The answer arrives after 200 ms, the DISCONNECT after 300 ms.
+            advance(h, 399.milliseconds)
             assertEquals(listOf(SocketIOPacketType.CONNECT, SocketIOPacketType.DISCONNECT), h.packetsForA())
-            h.settleRejoin()
+            advance(h, 1.seconds)
             assertTrue(socket.connected)
             assertEquals(3, h.packetsForA().size)
         }
@@ -218,7 +282,7 @@ class RejoinTest {
             assertEquals(listOf(SocketIOPacketType.DISCONNECT), h.packetsForA())
             assertTrue(main.connected)
             server.ignoring = false
-            h.settleRejoin()
+            h.settle()
             socket.connect()
             h.settle()
             assertTrue(socket.connected)

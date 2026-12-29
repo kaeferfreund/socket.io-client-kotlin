@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
+import java.net.URI
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -42,5 +43,31 @@ class RejoinE2ETest {
                 assertEquals(emptyList<String>(), closes)
             }
             assertTrue(main.connected)
+        }
+
+    /** A pause is no help here: however long the client waits, both packets may arrive together. */
+    @ParameterizedTest
+    @ValueSource(strings = ["polling", "websocket"])
+    fun rejoiningANamespaceKeepsTheConnectionWhenTheNetworkHoldsPacketsBack(name: String) =
+        e2e {
+            HoldingProxy(URI(url).port).use { proxy ->
+                val manager =
+                    manager(proxy.url) {
+                        transports = listOf(name)
+                        reconnection = false
+                    }
+                val closes = CopyOnWriteArrayList<String>()
+                val main = manager.socket("/") { onDisconnect { reason, _ -> closes += reason.wireValue } }
+                main.awaitConnect()
+                val socket = manager.socket("/foo")
+                socket.awaitConnect()
+                repeat(3) {
+                    val last = socket.id
+                    socket.disconnect().connect()
+                    eventually { (socket.connected && socket.id != last) || closes.isNotEmpty() }
+                    assertEquals(emptyList<String>(), closes)
+                }
+                assertTrue(main.connected)
+            }
         }
 }

@@ -11,6 +11,7 @@ import io.github.kaeferfreund.socketio.engineio.EngineWebSocketClient
 import io.github.kaeferfreund.socketio.engineio.EngineWebSocketConnection
 import io.github.kaeferfreund.socketio.engineio.EngineWebSocketListener
 import io.github.kaeferfreund.socketio.engineio.EngineWebSocketRequest
+import io.github.kaeferfreund.socketio.engineio.InternalSocketIOApi
 import io.github.kaeferfreund.socketio.engineio.parser.EngineIOData
 import io.github.kaeferfreund.socketio.engineio.parser.EngineIOPacket
 import io.github.kaeferfreund.socketio.engineio.parser.EngineIOPacketType
@@ -553,6 +554,16 @@ public class FakeEngineServer(
         }
 
         override val queuedBytes: Long get() = 0
+
+        @InternalSocketIOApi
+        override fun whenRead(read: () -> Unit): Boolean {
+            scope.launch {
+                // There and back.
+                if (latency.isPositive()) delay(latency * 2)
+                if (!closed) read()
+            }
+            return true
+        }
 
         override fun close(
             code: Int,

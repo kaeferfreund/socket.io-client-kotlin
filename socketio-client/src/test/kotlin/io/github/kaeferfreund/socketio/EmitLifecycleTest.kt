@@ -456,7 +456,7 @@ class EmitLifecycleTest {
             session.send("""2["logout"]""")
             session.send("""2["order"]""")
             session.send("""2["order"]""")
-            h.settleRejoin()
+            h.settle()
             assertTrue(socket.connected && other.connected)
             assertEquals(emptyList<String>(), seen)
             session.send("""2["order"]""")
@@ -483,7 +483,7 @@ class EmitLifecycleTest {
                 assertFalse(socket.connected)
                 assertEquals(1, h.sentEvents().size)
                 socket.connect()
-                h.settleRejoin()
+                h.settle()
                 // With retries, the interrupted try is repeated once.
                 assertEquals(1 + retry, h.sentEvents().size)
                 manager.close()

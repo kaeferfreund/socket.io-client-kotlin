@@ -179,8 +179,8 @@ public class SocketManager(
     /** That time was up, so the answer may still arrive beside the one to a later CONNECT. */
     private val overdueConnects = HashSet<String>()
 
-    /** Sent a DISCONNECT the server may not have handled yet, with the timer of [REJOIN_PAUSE] if one runs. */
-    private val leaving = HashMap<String, Cancellable?>()
+    /** Sent a DISCONNECT the server may not have read yet, with the timer that ends the wait for that. */
+    private val leaving = HashMap<String, Cancellable>()
 
     /** Callbacks of [open] waiting for the attempt in progress. */
     private val openCallbacks = ArrayList<(Throwable?) -> Unit>()
@@ -737,20 +737,22 @@ public class SocketManager(
         sentAt: TimeMark,
     ) {
         if (readyState != ManagerState.OPEN) return
-        val limit = connectTimeout?.takeIf(Duration::isFinite) ?: DEFAULT_ANSWER_LIMIT
         givenUpConnects[nsp] =
-            executor.schedule((limit - sentAt.elapsedNow()).coerceAtLeast(Duration.ZERO)) {
+            executor.schedule((answerLimit - sentAt.elapsedNow()).coerceAtLeast(Duration.ZERO)) {
                 givenUpConnects -= nsp
                 overdueConnects += nsp
                 nsps[nsp]?.onopen()
             }
     }
 
+    /** How long the next CONNECT of a namespace waits for what the server owes to the last one. */
+    private val answerLimit: Duration get() = connectTimeout?.takeIf(Duration::isFinite) ?: DEFAULT_ANSWER_LIMIT
+
     /** Whether a CONNECT for [nsp] can be sent now: a given up one is answered and the last session ended first. */
     internal fun acceptsConnect(nsp: String): Boolean = readyState == ManagerState.OPEN && nsp !in givenUpConnects && nsp !in leaving
 
     /**
-     * Ends the session of [nsp] and keeps its next CONNECT back until the server has handled that.
+     * Ends the session of [nsp] and keeps its next CONNECT back until the server has read that.
      *
      * The server handles a DISCONNECT one tick after it read it. A CONNECT it reads together with
      * it still finds the old session, for which the server closes the whole connection, with every
@@ -761,14 +763,15 @@ public class SocketManager(
         packet(SocketIOPacket(SocketIOPacketType.DISCONNECT, nsp), compress = true)
         // Sending may have closed the connection.
         if (engine == null || readyState != ManagerState.OPEN || this.engine !== engine) return
-        leaving[nsp] = null
         val rejoin: () -> Unit = {
             leaving -= nsp
             nsps[nsp]?.onopen()
         }
-        engine.whenWritten { read ->
-            if (this.engine !== engine || nsp !in leaving) return@whenWritten
-            // Nothing the server sends on a WebSocket tells that it has handled the DISCONNECT.
+        val timer = executor.schedule(answerLimit, rejoin)
+        leaving[nsp] = timer
+        engine.whenRead { read ->
+            if (leaving[nsp] !== timer) return@whenRead
+            timer.cancel()
             if (read) rejoin() else leaving[nsp] = executor.schedule(REJOIN_PAUSE, rejoin)
         }
     }
@@ -847,7 +850,7 @@ public class SocketManager(
         givenUpConnects.values.forEach(Cancellable::cancel)
         givenUpConnects.clear()
         overdueConnects.clear()
-        leaving.values.forEach { it?.cancel() }
+        leaving.values.forEach(Cancellable::cancel)
         leaving.clear()
     }
 
@@ -1020,13 +1023,10 @@ public class SocketManager(
         /** How long [close] waits for the connection to send its last packets. */
         val CLOSE_GRACE: Duration = 10.seconds
 
-        /**
-         * How long the server gets to handle a DISCONNECT written to a WebSocket before the next
-         * CONNECT of the namespace. Polling needs no pause: the server answers the request.
-         */
+        /** How long a namespace waits after its DISCONNECT when the WebSocket client cannot tell that the server read it. */
         val REJOIN_PAUSE: Duration = 50.milliseconds
 
-        /** How long a given up CONNECT is waited for when there is no connection timeout. */
+        /** How long the server has for an answer when there is no connection timeout. */
         val DEFAULT_ANSWER_LIMIT: Duration = 20.seconds
     }
 }

@@ -28,9 +28,6 @@ public class WebSocketTransport(
     /** The first packet of [outgoing] encoded, while it waits for room in the connection's queue. */
     private var encodedFirst: EngineIOData? = null
     private var encodedFirstSize = 0L
-
-    /** Bytes the current connection took so far; what it has not sent yet is in its `queuedBytes`. */
-    private var acceptedBytes = 0L
     private var generation = 0
 
     override fun doOpen() {
@@ -142,17 +139,10 @@ public class WebSocketTransport(
         }
     }
 
-    /** The connection takes packets at once and sends them later: waits for those it has now, not for later ones. */
-    override fun whenWritten(block: () -> Unit): Unit = whenWritten(acceptedBytes, block)
-
-    private fun whenWritten(
-        target: Long,
-        block: () -> Unit,
-    ) {
-        val queued = connection?.queuedBytes ?: return
-        if (queued == 0L || acceptedBytes - queued >= target) return block()
+    override fun whenRead(block: (Boolean) -> Unit) {
+        val ws = connection ?: return
         val current = generation
-        executor.schedule(QUEUE_RETRY) { if (current == generation) whenWritten(target, block) }
+        if (!ws.whenRead { executor.post { if (current == generation) block(true) } }) block(false)
     }
 
     private fun clearOutgoing() {
@@ -182,7 +172,6 @@ public class WebSocketTransport(
                 is EngineIOData.Text -> ws.send(data.value, compress)
                 is EngineIOData.Binary -> ws.send(data.bytes, compress)
             }
-        if (accepted) acceptedBytes += size
         // JavaScript swallows a send on a closing socket ("websocket closed before onclose event");
         // the close callback that follows reports the failure.
         if (!accepted) options.logger.debug("websocket") { "send refused; waiting for the close event" }

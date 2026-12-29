@@ -254,7 +254,8 @@ public class OkHttpEngineClients(
             wsBuilder.minWebSocketMessageToCompress(Long.MAX_VALUE)
             wsBuilder.addInterceptor(NoWebSocketExtensions)
         }
-        val wsClient = wsBuilder.build()
+        val reads = PeerReads(client.dispatcher.executorService)
+        val wsClient = wsBuilder.addInterceptor(reads).build()
         val socket =
             wsClient.newWebSocket(
                 builder.build(),
@@ -305,7 +306,7 @@ public class OkHttpEngineClients(
                     }
                 },
             )
-        return OkHttpWebSocketConnection(socket)
+        return OkHttpWebSocketConnection(socket, reads)
     }
 
     /**
@@ -641,18 +642,21 @@ public class OkHttpEngineClients(
 
     private class OkHttpWebSocketConnection(
         private val socket: WebSocket,
+        private val reads: PeerReads,
     ) : EngineWebSocketConnection {
         // OkHttp negotiates permessage-deflate and compresses by size only; the
         // per-message flag cannot be forwarded (see Documentation/Guides/Configuration.md).
         override fun send(
             text: String,
             compress: Boolean,
-        ): Boolean = socket.send(text)
+        ): Boolean = socket.send(text).also { if (it) reads.onSent() }
 
         override fun send(
             bytes: ByteArray,
             compress: Boolean,
-        ): Boolean = socket.send(bytes.toByteString())
+        ): Boolean = socket.send(bytes.toByteString()).also { if (it) reads.onSent() }
+
+        override fun whenRead(read: () -> Unit): Boolean = reads.whenRead(read)
 
         override val queuedBytes: Long get() = socket.queueSize()
 

@@ -184,9 +184,9 @@ and do not change a certified assertion:
     ended on the server before the next CONNECT is sent, and the end of an old
     session does not stop the new attempt.
   - A namespace that is joined again right after it was left waits until the server
-    has answered the request with its DISCONNECT (polling), or 50 ms after it was
-    written (WebSocket, which has no answer), because the server closes the whole
-    connection for a CONNECT it reads together with it. A given up CONNECT without an answer holds the
+    has read its DISCONNECT, because the server closes the whole connection for a
+    CONNECT it reads together with it. The answer to the request tells that with
+    polling, a pong on a WebSocket (`PeerReadsTest`). A given up CONNECT without an answer holds the
     next one back for at most the connection timeout.
   - `connect()` in a disconnect listener also works during `manager.disconnect()`.
   - With `retries`, a try starts only while the heartbeat is valid, and a try in
