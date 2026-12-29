@@ -3,8 +3,14 @@ package io.github.kaeferfreund.socketio.okhttp
 import io.github.kaeferfreund.socketio.engineio.EngineHttpCallback
 import io.github.kaeferfreund.socketio.engineio.EngineHttpRequest
 import io.github.kaeferfreund.socketio.engineio.EngineHttpResponse
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import okhttp3.Authenticator
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.RequestBody
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -57,11 +63,12 @@ class PostDeliveryTest {
     private fun execute(
         clients: OkHttpEngineClients,
         method: String,
+        url: String = "http://server.test:${listening.localPort}/socket.io/",
     ): Result<EngineHttpResponse> {
         val future = CompletableFuture<Result<EngineHttpResponse>>()
         val body = if (method == "POST") BODY else null
         clients.execute(
-            EngineHttpRequest(method, "http://server.test:${listening.localPort}/socket.io/", emptyList(), body, null),
+            EngineHttpRequest(method, url, emptyList(), body, null),
             object : EngineHttpCallback {
                 override fun onResponse(response: EngineHttpResponse) {
                     future.complete(Result.success(response))
@@ -136,5 +143,79 @@ class PostDeliveryTest {
                     .build()
                     .takeIf { response.request.header("Authorization") == null }
             }
+    }
+
+    @Test
+    fun aServerThatIsBusyDoesNotGetThePostTwice() {
+        // OkHttp repeats a 408, and a 503 with "Retry-After: 0"; a proxy may answer so for a request it passed on.
+        for (status in listOf("408 Request Timeout", "503 Service Unavailable")) {
+            posts.clear()
+            answer = { number -> if (number == 1) "HTTP/1.1 $status\r\nRetry-After: 0\r\nContent-Length: 0\r\n\r\n" else OK }
+            val clients = client()
+            execute(clients, "GET")
+            assertEquals(status.take(3).toInt(), execute(clients, "POST").getOrThrow().status)
+            assertEquals(listOf(BODY), posts)
+        }
+    }
+
+    /** Sends a GET and then a POST over HTTP/2, whose stream the server resets with [errorCode] at first. */
+    private fun postOnAResetStream(
+        errorCode: Int,
+        check: (Result<EngineHttpResponse>, MockWebServer) -> Unit,
+    ) = MockWebServer().use { server ->
+        server.protocols = listOf(Protocol.H2_PRIOR_KNOWLEDGE)
+        server.enqueue(MockResponse(body = "ok"))
+        server.enqueue(MockResponse.Builder().onRequestStart(SocketEffect.CloseStream(errorCode)).build())
+        server.enqueue(MockResponse(body = "ok"))
+        server.start()
+        val clients = client { protocols(server.protocols) }
+        val url = "http://server.test:${server.port}/socket.io/"
+        assertEquals(200, execute(clients, "GET", url).getOrThrow().status)
+        check(execute(clients, "POST", url), server)
+    }
+
+    @Test
+    fun aPostWhoseStreamTheServerRefusedIsSentAgain() =
+        // REFUSED_STREAM: the server did not process it, for example because it is closing the connection.
+        postOnAResetStream(errorCode = 7) { result, server ->
+            assertEquals(200, result.getOrThrow().status)
+            assertEquals(3, server.requestCount)
+        }
+
+    @Test
+    fun aPostWhoseStreamBrokeIsNotSentAgain() =
+        // INTERNAL_ERROR says nothing about what the server already did.
+        postOnAResetStream(errorCode = 2) { result, server ->
+            assertTrue(result.exceptionOrNull() is IOException)
+            assertEquals(2, server.requestCount)
+        }
+
+    @Test
+    fun anAuthenticatorMayReadTheBodyAndAnInterceptorMayWrapIt() {
+        val signing =
+            Authenticator { route, response ->
+                response.request.body!!.writeTo(okio.Buffer())
+                credentials.authenticate(route, response)
+            }
+        val wrapping =
+            Interceptor { chain ->
+                val request = chain.request()
+                val body = request.body ?: return@Interceptor chain.proceed(request)
+                val wrapped =
+                    object : RequestBody() {
+                        override fun contentType() = body.contentType()
+
+                        override fun contentLength() = body.contentLength()
+
+                        override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
+                    }
+                chain.proceed(request.newBuilder().method(request.method, wrapped).build())
+            }
+        for (clients in listOf(client { authenticator(signing) }, client { authenticator(credentials).addNetworkInterceptor(wrapping) })) {
+            posts.clear()
+            answer = { number -> if (number == 1) UNAUTHORIZED else OK }
+            assertEquals(200, execute(clients, "POST").getOrThrow().status)
+            assertEquals(listOf(BODY, BODY), posts)
+        }
     }
 }

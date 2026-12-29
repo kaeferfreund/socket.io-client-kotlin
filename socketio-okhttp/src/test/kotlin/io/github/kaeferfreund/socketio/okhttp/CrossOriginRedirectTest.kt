@@ -561,6 +561,7 @@ class CrossOriginRedirectTest {
         for (policy in listOf(TlsPolicy.pinned("node1.example.test", pin), TlsPolicy.pinned("*.example.test", pin))) {
             val clients = clients(policy)
             a.enqueue(redirect(302, b.at("node1.example.test.")))
+            b.enqueue(ok("not pinned"))
             assertTrue(execute(clients, get(a.at("node1.example.test"))).exceptionOrNull() is ProtocolException)
             assertFalse(b.port in connected)
         }

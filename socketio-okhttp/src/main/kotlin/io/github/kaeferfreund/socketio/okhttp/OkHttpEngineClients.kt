@@ -137,7 +137,15 @@ public class OkHttpEngineClients(
                     pinner = this.client.certificatePinner,
                 ),
             ).addNetworkInterceptor { chain ->
-                chain.proceed(chain.request()).also { (chain.request().body as? PacketBody)?.answered = true }
+                // Found by the tag: another interceptor may have wrapped the body.
+                val packets = chain.request().tag(PollingRequest::class.java)?.packets
+                packets?.mayRepeat = false
+                try {
+                    chain.proceed(chain.request()).also { packets?.mayRepeat = it.code in REPEATABLE }
+                } catch (e: IOException) {
+                    packets?.mayRepeat = e.message == REFUSED_STREAM
+                    throw e
+                }
             }.build()
 
     /** Both halves as [EngineClients], with OkHttp's public suffix list for the cookie jar. */
@@ -165,10 +173,11 @@ public class OkHttpEngineClients(
         val okRequest =
             try {
                 val url = request.url.toHttpUrl()
-                val builder = Request.Builder().url(url).tag(PollingRequest::class.java, PollingRequest(request.redirectCookies))
+                val polling = PollingRequest(request.redirectCookies)
+                val builder = Request.Builder().url(url).tag(PollingRequest::class.java, polling)
                 for ((name, value) in request.headers) addHeader(builder, name, value)
                 if (request.method == "POST") {
-                    builder.post(PacketBody((request.body ?: "").toRequestBody(TEXT_PLAIN)))
+                    builder.post(PacketBody((request.body ?: "").toRequestBody(TEXT_PLAIN)).also { polling.packets = it })
                 } else {
                     builder.get()
                 }
@@ -361,29 +370,32 @@ public class OkHttpEngineClients(
     /**
      * The packets of one POST. A request whose pooled connection breaks may have reached the
      * server, and OkHttp would silently send it again: the server would then handle the same
-     * events twice. It may only do so after an answer (a 401 with an `Authenticator`, a redirect).
+     * events twice. The same goes for a 408 or 503 answer, which a proxy may give for a request it
+     * passed on. Only an answer that asks for the same request again (a 401 with an
+     * `Authenticator`, a redirect) allows another one, and an HTTP/2 server that refused the
+     * stream: that guarantees it did not process the request (RFC 9113, section 8.7).
      */
     private class PacketBody(
         private val content: RequestBody,
     ) : RequestBody() {
-        @Volatile var answered = false
+        @Volatile var mayRepeat = false
 
         override fun contentType(): MediaType? = content.contentType()
 
         override fun contentLength(): Long = content.contentLength()
 
-        override fun isOneShot(): Boolean = !answered
+        override fun isOneShot(): Boolean = !mayRepeat
 
-        override fun writeTo(sink: BufferedSink) {
-            answered = false
-            content.writeTo(sink)
-        }
+        override fun writeTo(sink: BufferedSink) = content.writeTo(sink)
     }
 
     /** Marks a polling request; [cookies] rebuild its `Cookie` header on redirects. */
     private class PollingRequest(
         val cookies: EngineRedirectCookies?,
-    )
+    ) {
+        /** The body of a POST. */
+        var packets: PacketBody? = null
+    }
 
     /**
      * Follows the redirects of a polling request (at most [MAX_FOLLOW_UPS]) with the method and
@@ -657,6 +669,12 @@ public class OkHttpEngineClients(
         private val TEXT_PLAIN = "text/plain;charset=UTF-8".toMediaType()
 
         private const val REDACTED = "<redacted>"
+
+        /** Answers that ask for the same request again: authentication, another server, a redirect. */
+        private val REPEATABLE = setOf(401, 407, 421, 301, 302, 303, 307, 308)
+
+        /** OkHttp's message for a refused HTTP/2 stream, also one above the last stream of a GOAWAY. */
+        private const val REFUSED_STREAM = "stream was reset: REFUSED_STREAM"
 
         /** Precedes the quoted start of a URL without a scheme in OkHttp's message. */
         private const val NO_SCHEME_QUOTE = "no scheme was found for "
