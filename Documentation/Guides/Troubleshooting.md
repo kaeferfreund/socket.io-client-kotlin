@@ -140,7 +140,7 @@ a long operation there delays every event.
   disconnects and never called. Use `socket.timeout(d)` or `ackTimeout`.
 - The server handler did not call its callback, or declared it as a different
   parameter.
-- `socket.volatile` emits are discarded when the connection is open but busy.
+- `socket.volatile` emits are discarded without a connection and while an open one is busy.
 - With `retries`, emits are sent one at a time; an unacknowledged first packet holds
   the queue until it times out.
 

@@ -38,24 +38,25 @@ as in 17.2.0.
 
 - After a network change while the connection was still opening, the client waited for
   the connect timeout. It now tries again at once.
-- `manager.open()` or `socket.connect()` during a reconnection delay switched automatic
+- `manager.open()` during a reconnection delay switched automatic
   reconnection off for good. It now connects at once and keeps reconnecting.
-- Calling `connect()` twice in quick succession could leave a socket that looked
-  connected but no longer received anything.
+- Calling `connect()` twice in quick succession, or right after `manager.socket()`,
+  created two sessions on the server and could leave a socket that looked connected
+  but no longer received anything. Only one CONNECT is sent now.
 - With `rememberUpgrade` and `tryAllTransports`, a failing WebSocket did not fall back
-  to polling.
-- `connectionState` no longer stays at `Connecting` after a failed attempt or a failed
-  auth provider.
+  to polling. This includes a WebSocket that is closed before the handshake.
+- `socket.state` follows every attempt: it no longer stays at `Connecting` after a
+  failed attempt, a refusal or a failed auth provider.
 - `manager.open { … }` always reports an outcome, also when the connection is already
   open or is closed while opening.
 
 **Events arrive once, in order and in the right session**
 
-- A polling POST whose connection broke could be sent twice, because OkHttp repeats
-  such requests. The server then handled the same events twice.
+- A polling POST whose connection broke, or that was answered with 408 or 503, could
+  be sent twice, because OkHttp repeats such requests. The server then handled the same events twice.
 - With `retries`, an emit after standby or in a `connect` listener could be sent twice.
-- With polling, a listener that reconnected could receive an event of the old session
-  in the new one.
+- A listener that disconnected and reconnected could receive an event of the old
+  session in the new one.
 - With a `callbackDispatcher` that has several threads, listeners could run out of
   order.
 - An acknowledgement stays usable when `ack.send` rejects one of its arguments.
@@ -67,8 +68,8 @@ as in 17.2.0.
   `false`, or block two threads that started at the same time.
 - After `manager.close()`, an `emitWithAck` could wait forever and a new connection
   could still open.
-- A setup block or plugin that throws no longer leaves a running manager or a network
-  callback behind.
+- A setup block or plugin that throws no longer leaves a running manager, a connected
+  socket or a network callback behind. This also applies to `SocketIO.io`.
 - An auth provider is cancelled when its connection ends.
 - Removing listeners from several threads could remove the wrong one or throw.
 
@@ -77,7 +78,8 @@ as in 17.2.0.
 - Large negative integers such as `-9223372036854775807` keep their exact value.
 - `java.sql.Date` and `java.sql.Time` can be sent.
 - Cookie dates in the two old HTTP formats (`Sunday, 06-Nov-94 …`, `Sun Nov  6 …`) are
-  understood, so a server can delete a cookie with them.
+  understood, so a server can delete a cookie with them. A date that does not exist
+  (31 February) is ignored.
 
 **Android**
 
@@ -109,9 +111,9 @@ Java 21.
 
 ### Changed behaviour
 
-Four of the fixes above differ from the JavaScript client on purpose, because it has
-the same problem: opening during a reconnection delay, handling several packets of one
-polling response, `retries` after standby, and `open` with a callback. The
+Some of the fixes above differ from the JavaScript client on purpose, because it has
+the same problem, for example opening during a reconnection delay, a second CONNECT,
+events of an old session, and `retries` after standby. The
 [compatibility guide](Documentation/Guides/Compatibility.md#reconnection-and-delivery)
 lists the differences.
 

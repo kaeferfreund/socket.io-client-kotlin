@@ -126,10 +126,11 @@ Notes:
 - `requestTimeout` applies to polling only. OkHttp's read timeout is always
   disabled for the transports because a long poll legitimately waits a full
   heartbeat interval; the heartbeat detects dead connections.
-- A polling POST carries events, so it is sent at most once. When its connection
-  breaks before an answer, the request fails and the client reconnects, where OkHttp
-  would repeat it on another connection. An `Authenticator` or a redirect still sends
-  it again, because the server then answered without handling it.
+- A polling POST carries events, so OkHttp may not repeat it on its own. When its
+  connection breaks before an answer, or the answer is a 408 or 503, the request fails
+  and the client reconnects. An `Authenticator`, a redirect or an HTTP/2 stream
+  the server refused (`REFUSED_STREAM`) still sends it again, because the server then
+  did not handle it.
 - A polling body larger than `maxPollingResponseBytes`, or a handshake outside
   `handshakeLimits`, fails the connection with a transport error
   (`"xhr poll error"` or `"invalid handshake"`).
