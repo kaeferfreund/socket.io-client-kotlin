@@ -11,6 +11,7 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.RequestBody
+import okio.Buffer
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -119,7 +120,7 @@ class PostDeliveryTest {
 
     @Test
     fun aRedirectThatKeepsTheMethodStillCarriesTheBody() {
-        answer = { number -> if (number == 1) "HTTP/1.1 307 Temporary Redirect\r\nLocation: /moved/\r\nContent-Length: 0\r\n\r\n" else OK }
+        answer = { number -> if (number == 1) MOVED else OK }
         assertEquals(200, execute(client(), "POST").getOrThrow().status)
         assertEquals(listOf(BODY, BODY), posts)
     }
@@ -135,10 +136,13 @@ class PostDeliveryTest {
     private companion object {
         const val BODY = "42[\"pay\",100]"
         const val OK = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+        const val MOVED = "HTTP/1.1 307 Temporary Redirect\r\nLocation: /moved/\r\nContent-Length: 0\r\n\r\n"
         const val UNAUTHORIZED = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\n\r\n"
 
         /** Replaces the body by one that passes the bytes on, and nothing else. */
-        val wrapping =
+        val wrapping = wrapping { false }
+
+        fun wrapping(oneShot: (RequestBody) -> Boolean) =
             Interceptor { chain ->
                 val request = chain.request()
                 val body = request.body ?: return@Interceptor chain.proceed(request)
@@ -147,6 +151,8 @@ class PostDeliveryTest {
                         override fun contentType() = body.contentType()
 
                         override fun contentLength() = body.contentLength()
+
+                        override fun isOneShot() = oneShot(body)
 
                         override fun writeTo(sink: okio.BufferedSink) = body.writeTo(sink)
                     }
@@ -178,6 +184,34 @@ class PostDeliveryTest {
         }
     }
 
+    @Test
+    fun aBodyThatAnInterceptorMadeReadableOnceIsNotReadAgain() {
+        val once =
+            Interceptor { chain ->
+                val content = Buffer().writeUtf8(BODY)
+                val body =
+                    object : RequestBody() {
+                        override fun contentType() = null
+
+                        override fun contentLength() = BODY.length.toLong()
+
+                        override fun isOneShot() = true
+
+                        override fun writeTo(sink: okio.BufferedSink) = sink.write(content, contentLength())
+                    }
+                chain.proceed(chain.request().newBuilder().post(body).build())
+            }
+        // The 401 is reported as it is, instead of a second read that finds nothing.
+        answer = { number -> if (number == 1) UNAUTHORIZED else OK }
+        assertEquals(401, execute(client { authenticator(credentials).addInterceptor(once) }, "POST").getOrThrow().status)
+        assertEquals(listOf(BODY), posts)
+        posts.clear()
+        answer = { MOVED }
+        val refused = execute(client { addInterceptor(once) }, "POST").exceptionOrNull()
+        assertTrue(refused?.message.orEmpty().contains("readable only once"), "$refused")
+        assertEquals(listOf(BODY), posts)
+    }
+
     /** Sends a GET and then a POST over HTTP/2, whose stream the server resets with [errorCode] at first. */
     private fun postOnAResetStream(
         errorCode: Int,
@@ -185,7 +219,8 @@ class PostDeliveryTest {
     ) = MockWebServer().use { server ->
         server.protocols = listOf(Protocol.H2_PRIOR_KNOWLEDGE)
         server.enqueue(MockResponse(body = "ok"))
-        server.enqueue(MockResponse.Builder().onRequestStart(SocketEffect.CloseStream(errorCode)).build())
+        // Not onRequestStart: it resets the stream before it takes this response from the queue, so a fast retry gets it again.
+        server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.CloseStream(errorCode)).build())
         server.enqueue(MockResponse(body = "ok"))
         server.start()
         val clients = client { protocols(server.protocols) }
@@ -221,11 +256,14 @@ class PostDeliveryTest {
             client { authenticator(signing) },
             client { authenticator(credentials).addNetworkInterceptor(wrapping) },
             client { authenticator(credentials).addInterceptor(wrapping) },
+            client { authenticator(credentials).addInterceptor(wrapping { it.isOneShot() }) },
         )) {
-            posts.clear()
-            answer = { number -> if (number == 1) UNAUTHORIZED else OK }
-            assertEquals(200, execute(clients, "POST").getOrThrow().status)
-            assertEquals(listOf(BODY, BODY), posts)
+            for (first in listOf(UNAUTHORIZED, MOVED)) {
+                posts.clear()
+                answer = { number -> if (number == 1) first else OK }
+                assertEquals(200, execute(clients, "POST").getOrThrow().status)
+                assertEquals(listOf(BODY, BODY), posts)
+            }
         }
     }
 }

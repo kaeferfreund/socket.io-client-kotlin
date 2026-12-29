@@ -138,12 +138,12 @@ public class OkHttpEngineClients(
                 ),
             ).addNetworkInterceptor { chain ->
                 // Found by the tag: another interceptor may have wrapped the body.
-                val packets = chain.request().tag(PollingRequest::class.java)?.packets
-                packets?.mayRepeat = false
+                val polling = chain.request().tag(PollingRequest::class.java)
+                polling?.mayRepeat = false
                 try {
-                    chain.proceed(chain.request()).also { packets?.mayRepeat = it.code in REPEATABLE }
+                    chain.proceed(chain.request()).also { polling?.mayRepeat = it.code in REPEATABLE }
                 } catch (e: IOException) {
-                    packets?.mayRepeat = e.message == REFUSED_STREAM
+                    polling?.mayRepeat = e.message == REFUSED_STREAM
                     throw e
                 }
             }.build()
@@ -177,7 +177,7 @@ public class OkHttpEngineClients(
                 val builder = Request.Builder().url(url).tag(PollingRequest::class.java, polling)
                 for ((name, value) in request.headers) addHeader(builder, name, value)
                 if (request.method == "POST") {
-                    builder.post(PacketBody((request.body ?: "").toRequestBody(TEXT_PLAIN)).also { polling.packets = it })
+                    builder.post(PacketBody((request.body ?: "").toRequestBody(TEXT_PLAIN), polling))
                 } else {
                     builder.get()
                 }
@@ -377,14 +377,13 @@ public class OkHttpEngineClients(
      */
     private class PacketBody(
         private val content: RequestBody,
+        private val polling: PollingRequest,
     ) : RequestBody() {
-        @Volatile var mayRepeat = false
-
         override fun contentType(): MediaType? = content.contentType()
 
         override fun contentLength(): Long = content.contentLength()
 
-        override fun isOneShot(): Boolean = !mayRepeat
+        override fun isOneShot(): Boolean = !polling.mayRepeat || content.isOneShot()
 
         override fun writeTo(sink: BufferedSink) = content.writeTo(sink)
     }
@@ -393,8 +392,8 @@ public class OkHttpEngineClients(
     private class PollingRequest(
         val cookies: EngineRedirectCookies?,
     ) {
-        /** The body of a POST. */
-        var packets: PacketBody? = null
+        /** Whether the last answer allows sending the body of a POST again. */
+        @Volatile var mayRepeat = false
     }
 
     /**
@@ -417,8 +416,7 @@ public class OkHttpEngineClients(
             // An interceptor of the application may have wrapped the body, which hides isOneShot().
             val body = first.body
             if (polling != null && body != null && body !is PacketBody) {
-                polling.packets = PacketBody(body)
-                first = first.newBuilder().method(first.method, polling.packets).build()
+                first = first.newBuilder().method(first.method, PacketBody(body, polling)).build()
             }
             var response = chain.proceed(first)
             if (polling == null || !followRedirects) return response
@@ -501,6 +499,9 @@ public class OkHttpEngineClients(
                 // reports success, and the CONNECT packet's auth payload must not reach another host.
                 if (response.code != HTTP_TEMP_REDIRECT && response.code != HTTP_PERM_REDIRECT) {
                     return ProtocolException("redirect ${response.code} of a ${request.method} refused, it would drop the body: ${target.redact()}")
+                }
+                if (request.body?.isOneShot() == true) {
+                    return ProtocolException("redirect of a ${request.method} refused, an interceptor made its body readable only once: ${target.redact()}")
                 }
                 if (target.canonicalHost() != firstUrl.canonicalHost()) {
                     return ProtocolException("redirect of a ${request.method} body to another host refused: ${target.redact()}")
