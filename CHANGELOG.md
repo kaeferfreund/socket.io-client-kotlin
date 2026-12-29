@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+
+- **Leaving a namespace and joining it again at once no longer costs the connection.**
+  `socket.disconnect().connect()` while another namespace was in use could make the
+  server close the connection for all of them; with polling, right after an emit, it
+  always did. With polling, the next CONNECT now follows the server's answer to the
+  DISCONNECT. A WebSocket has no such answer; there it follows 50 ms later, and tests
+  that rejoin a namespace in virtual time have to advance it by that much.
+- A namespace that was left before the server answered its CONNECT could never be
+  joined again on that connection when the answer did not come. The wait now ends
+  after the connection timeout.
+
 ## 18.0.0 — 2026-12-29
 
 A reliability release. A full review of the library found cases in which a

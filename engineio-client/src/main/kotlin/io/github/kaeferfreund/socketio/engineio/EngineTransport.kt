@@ -150,6 +150,12 @@ public abstract class EngineTransport(
     internal val requestPath: String =
         if (options.path.isEmpty() || options.path.startsWith('/')) options.path else "/" + options.path
 
+    /** Whether a drain means that the server has read the packets, not only that they were handed over. */
+    internal open val confirmsWrites: Boolean get() = false
+
+    /** Runs [block] once everything handed to this transport so far has left the client, as far as it can tell. */
+    internal open fun whenWritten(block: () -> Unit): Unit = block()
+
     /** Starts connecting. */
     public fun open() {
         readyState = TransportState.OPENING

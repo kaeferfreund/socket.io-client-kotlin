@@ -183,6 +183,11 @@ and do not change a certified assertion:
     the new one. A session whose CONNECT was given up before the answer came is
     ended on the server before the next CONNECT is sent, and the end of an old
     session does not stop the new attempt.
+  - A namespace that is joined again right after it was left waits until the server
+    has answered the request with its DISCONNECT (polling), or 50 ms after it was
+    written (WebSocket, which has no answer), because the server closes the whole
+    connection for a CONNECT it reads together with it. A given up CONNECT without an answer holds the
+    next one back for at most the connection timeout.
   - With `retries`, a try starts only while the heartbeat is valid, and a try in
     flight is not sent a second time.
   - A connection that ends before it opened fails the attempt at once, and
@@ -191,8 +196,8 @@ and do not change a certified assertion:
     on again takes effect at once, and `tryAllTransports` drops the transport that
     failed instead of the first in the list.
 
-  See `Reconnection and delivery` in the compatibility guide. `ConnectionPhaseTest`
-  and `EmitLifecycleTest` hold the evidence.
+  See `Reconnection and delivery` in the compatibility guide. `ConnectionPhaseTest`,
+  `EmitLifecycleTest`, `RejoinTest` and `RejoinE2ETest` hold the evidence.
 - Payloads are `SocketIOValue` trees. Values are converted explicitly
   (`SocketIOValue.of`, kotlinx.serialization); there is no `toJSON()` hook.
 - Optional limits (text length, nesting depth, buffered packets, polling body

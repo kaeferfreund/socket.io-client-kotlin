@@ -72,6 +72,10 @@ public class EngineSocket(
     private val logger = options.logger
 
     private var prevBufferLen = 0
+
+    /** Packets that left [buffer], and what waits for a given number of them. */
+    private var drainedPackets = 0L
+    private val writeWaiters = ArrayDeque<Pair<Long, (Boolean) -> Unit>>()
     private var pingInterval: Duration = Duration.ZERO
     private var pingTimeout: Duration = Duration.ZERO
     private var maxPayload: Long? = -1
@@ -297,7 +301,27 @@ public class EngineSocket(
         val sent = minOf(prevBufferLen, buffer.size)
         buffer.subList(0, sent).clear()
         prevBufferLen = 0
+        drainedPackets += sent
+        val transport = transport
         if (buffer.isEmpty()) events.emit(EngineEvent.Drain) else flush()
+        while (writeWaiters.isNotEmpty() && writeWaiters.first().first <= drainedPackets) {
+            val written = writeWaiters.removeFirst().second
+            transport?.whenWritten { written(transport.confirmsWrites) }
+        }
+    }
+
+    /**
+     * Runs [block] once every packet sent so far has left the client, or never when the connection
+     * closes first. Its argument tells whether the server is known to have read them: polling
+     * answers each request, a WebSocket only knows that it has written them.
+     */
+    @InternalSocketIOApi
+    public fun whenWritten(block: (read: Boolean) -> Unit) {
+        if (buffer.isEmpty()) {
+            transport?.let { it.whenWritten { block(it.confirmsWrites) } }
+        } else {
+            writeWaiters += (drainedPackets + buffer.size) to block
+        }
     }
 
     private fun flush() {
@@ -469,6 +493,7 @@ public class EngineSocket(
         events.emit(EngineEvent.Close(reason, description))
         buffer = ArrayList()
         prevBufferLen = 0
+        writeWaiters.clear()
     }
 
     private fun probe(name: String) {

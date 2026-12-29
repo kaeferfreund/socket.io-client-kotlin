@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration
+import kotlin.time.TimeMark
 
 /**
  * A namespace connection multiplexed over a [SocketManager]: a port of
@@ -73,6 +74,10 @@ public class Socket internal constructor(
 
     /** Whether the CONNECT this socket sent on the current connection is not answered yet. */
     private var connectPending = false
+    private var connectSentAt: TimeMark? = null
+
+    /** Whether an answer from the server to a CONNECT belongs to this socket. */
+    internal val awaitsAnswer: Boolean get() = connectPending
 
     /** Counts ended namespace sessions; an acknowledgement belongs to the session it was received in. */
     private var sessionEpoch = 0L
@@ -315,7 +320,7 @@ public class Socket internal constructor(
     }
 
     internal fun disconnectOnExecutor() {
-        if (connectedState) packet(SocketIOPacket(SocketIOPacketType.DISCONNECT, namespace), compress = true)
+        if (connectedState) manager.leave(namespace)
         destroy()
         if (connectedState) {
             onclose(DisconnectReason.IO_CLIENT_DISCONNECT, null)
@@ -328,7 +333,7 @@ public class Socket internal constructor(
         subs?.forEach(Cancellable::cancel)
         subs = null
         activeView = false
-        if (connectPending) manager.giveUpConnect(namespace)
+        if (connectPending) connectSentAt?.let { manager.giveUpConnect(namespace, it) }
         connectPending = false
         endSession()
         cancelProvider()
@@ -407,6 +412,7 @@ public class Socket internal constructor(
         // Set first: sending may close the transport synchronously (a message larger than the
         // WebSocket client can queue), and the close resets it for the next connection.
         connectPending = true
+        connectSentAt = executor.timeSource.markNow()
         packet(SocketIOPacket(SocketIOPacketType.CONNECT, namespace, payload), compress = true)
     }
 

@@ -3,6 +3,7 @@ package io.github.kaeferfreund.socketio
 import io.github.kaeferfreund.socketio.testing.FakeSocketIOServer
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlin.random.Random
 import kotlin.time.Duration
@@ -33,6 +34,12 @@ internal class ClientHarness(
 
     /** Runs everything due at the current virtual time. */
     fun settle() = test.runCurrent()
+
+    /** Like [settle], and past the pause between leaving a namespace and joining it again. */
+    fun settleRejoin() {
+        test.advanceTimeBy(SocketManager.REJOIN_PAUSE)
+        settle()
+    }
 
     /** Runs [block] on the manager's protocol executor, like code inside a JavaScript callback. */
     fun onExecutor(

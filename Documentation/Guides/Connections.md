@@ -201,7 +201,10 @@ as a `SharedFlow<ManagerEvent>`.
 
 `socket.disconnect()` leaves the namespace and does not reconnect automatically.
 Call `socket.connect()` to rejoin; the same applies after a server-side disconnect
-or a refusal. `manager.disconnect()` disconnects every socket in the same way (reason
+or a refusal. While another namespace keeps the connection open, a rejoin right after
+`disconnect()` first lets the server end the old session: until it answers with
+polling, for 50 ms on a WebSocket.
+`manager.disconnect()` disconnects every socket in the same way (reason
 `io client disconnect`).
 `manager.close()` is final: acknowledgements that can no longer arrive fail with
 `SocketDisconnectedException` (plain callbacks without a timeout are not called, as

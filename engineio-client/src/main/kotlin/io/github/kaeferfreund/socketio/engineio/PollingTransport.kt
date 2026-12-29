@@ -21,6 +21,9 @@ import kotlin.time.Duration.Companion.seconds
 public class PollingTransport(
     options: TransportOptions,
 ) : EngineTransport(options) {
+    /** The server answers a POST after it has read the packets in it. */
+    override val confirmsWrites: Boolean get() = true
+
     override val name: String get() = NAME
 
     private val http: EngineHttpClient =

@@ -83,7 +83,7 @@ class ReentrantCallTest {
                     .isEmpty(),
             )
             socket.connect()
-            h.settle()
+            h.settleRejoin()
             assertTrue(socket.connected)
         }
 
@@ -243,7 +243,7 @@ class ReentrantCallTest {
                 }
                 null
             }
-            h.settle()
+            h.settleRejoin()
             assertTrue(socket.connected)
             val client =
                 h.server
@@ -330,7 +330,7 @@ class ReentrantCallTest {
                     emit("logout")
                     disconnect()
                 }
-            h.settle()
+            h.settleRejoin()
             assertTrue(socket.connected)
             assertEquals(
                 socket.id,

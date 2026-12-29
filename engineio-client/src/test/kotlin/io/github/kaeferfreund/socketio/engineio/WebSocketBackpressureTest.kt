@@ -134,6 +134,29 @@ class WebSocketBackpressureTest {
             h.executor.shutdown()
         }
 
+    @Test
+    fun whenWrittenWaitsForWhatTheConnectionHasQueuedAndNotForLaterPackets() =
+        runTest {
+            val h = open(maxQueuedBytes = Long.MAX_VALUE)
+            var written = 0
+            h.executor.execute {
+                h.transport.send(listOf(message("first")))
+                h.transport.whenWritten { written++ }
+            }
+            advanceTimeBy(20.milliseconds)
+            runCurrent()
+            assertEquals(0, written)
+            // The first one is out; the connection never runs empty because more follows.
+            h.executor.execute { h.transport.send(listOf(message("a longer second one"))) }
+            runCurrent()
+            h.connection.queued -= "4first".length
+            advanceTimeBy(20.milliseconds)
+            runCurrent()
+            assertEquals(1, written)
+            assertTrue(h.connection.queued > 0)
+            h.executor.shutdown()
+        }
+
     private fun options(
         executor: ProtocolExecutor,
         ws: EngineWebSocketClient,
