@@ -18,6 +18,9 @@ ktlint_standard_class-signature = disabled
 ktlint_standard_function-signature = disabled
 ktlint_standard_backing-property-naming = disabled
 
+[*.bat]
+end_of_line = crlf
+
 [*.md]
 trim_trailing_whitespace = false
 

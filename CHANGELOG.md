@@ -14,9 +14,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Dependencies
 
-- `socketio-serialization` uses kotlinx.serialization 1.13 (from 1.11) and
-  therefore needs Kotlin 2.4.10 or newer (from 2.3.20). The other modules still
-  work with Kotlin 2.2.
+- `socketio-serialization` uses kotlinx.serialization 1.13 (from 1.11) and the
+  Kotlin 2.4.10 standard library it needs. Apps need Kotlin 2.3 or newer for
+  this module: Kotlin 2.2, which was never documented as supported for it but
+  worked with 1.11, no longer compiles against it. The other modules still work
+  with Kotlin 2.2.
 - Built with Kotlin 2.5.0, still for language and API version 2.2.
 
 ## 17.2.0 — 2026-11-21

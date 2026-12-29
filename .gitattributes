@@ -1,0 +1,2 @@
+# Windows needs CRLF in batch files; the repository stores LF.
+*.bat text eol=crlf

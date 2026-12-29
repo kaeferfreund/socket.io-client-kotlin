@@ -176,7 +176,7 @@ bound. A well-behaved server never notices these differences.
 | --- | --- |
 | Android | `minSdk` 26 (Android 8.0), compiled against API 37 |
 | JVM | Java 17 or newer |
-| Kotlin | Built with Kotlin 2.5 for language and API version 2.2: apps on Kotlin 2.2 or newer (the version AGP 9 bundles) can use it. `socketio-serialization` needs what kotlinx.serialization 1.13 needs (Kotlin 2.4.10) |
+| Kotlin | Built with Kotlin 2.5 for language and API version 2.2: apps on Kotlin 2.2 or newer (the version AGP 9 bundles) can use it. `socketio-serialization` needs what kotlinx.serialization 1.13 needs (Kotlin 2.3 or newer) |
 | Coroutines | `kotlinx-coroutines` 1.11 |
 | HTTP stack | OkHttp 5 (5.5.1), an `api` dependency of `socketio-okhttp` |
 | AndroidX | `lifecycle-process` and `tracing` (added by `socketio-android`) |
