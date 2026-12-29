@@ -7,6 +7,7 @@ import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.net.URLClassLoader
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CyclicBarrier
 import kotlin.concurrent.thread
 
@@ -45,15 +46,17 @@ class ColdStartTest {
             cold { loader ->
                 val inputs = listOf("true", "{}", "[]", "1", "null")
                 val barrier = CyclicBarrier(inputs.size)
+                val parsed = ConcurrentHashMap<String, String>()
                 val threads =
                     inputs.map { json ->
                         thread(isDaemon = true) {
                             barrier.await()
-                            loader.parse(json)
+                            parsed[json] = loader.parse(json)
                         }
                     }
                 threads.forEach { it.join(10_000) }
                 assertTrue(threads.none { it.isAlive }, "the value classes deadlock")
+                assertEquals(inputs.associateWith { it }, parsed)
             }
         }
     }
