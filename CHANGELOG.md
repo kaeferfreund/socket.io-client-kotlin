@@ -64,6 +64,8 @@ as in 17.2.0.
   place, listeners could run out of order.
 - A `Flow` collector on `Dispatchers.Unconfined` that disconnected or closed the client
   could leave a connection open or an emit without an answer.
+- With `dispatcher = Dispatchers.Main.immediate`, queued work could run in the middle of
+  the running step.
 - An acknowledgement stays usable when `ack.send` rejects one of its arguments.
 - The outgoing interceptor now reports `onBuffered` and `onDropped` with `retries` too.
 

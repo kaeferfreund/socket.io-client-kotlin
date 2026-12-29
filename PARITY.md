@@ -177,8 +177,8 @@ and do not change a certified assertion:
   - `open()` during a reconnection delay ends the waiting cycle and starts the
     backoff over. JavaScript stays in the cycle without a timer and never
     reconnects on its own again.
-  - Each packet of a polling response is handled completely, listeners included,
-    before the next one, and a namespace that reconnects on the same connection drops
+  - Each packet of a polling response is handled completely before the next one,
+    listeners included unless a `callbackDispatcher` runs them elsewhere, and a namespace that reconnects on the same connection drops
     what arrives before its new CONNECT, so an event of the old session cannot reach
     the new one. A session whose CONNECT was given up before the answer came is
     ended on the server before the next CONNECT is sent, and the end of an old

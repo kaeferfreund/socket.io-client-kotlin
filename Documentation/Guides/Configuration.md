@@ -128,9 +128,9 @@ Notes:
   heartbeat interval; the heartbeat detects dead connections.
 - A polling POST carries events, so OkHttp may not repeat it on its own. When its
   connection breaks before an answer, or the answer is a 408 or 503, the request fails
-  and the client reconnects. An `Authenticator`, a redirect or an HTTP/2 stream
-  the server refused (`REFUSED_STREAM`) still sends it again, because the server then
-  did not handle it.
+  and the client reconnects. It is sent again only when the server asks for it (a
+  redirect, or a 401, 407 or 421) or refused the HTTP/2 stream (`REFUSED_STREAM`). A
+  server that redirects or asks for credentials must do so before it handles the events.
 - A polling body larger than `maxPollingResponseBytes`, or a handshake outside
   `handshakeLimits`, fails the connection with a transport error
   (`"xhr poll error"` or `"invalid handshake"`).
