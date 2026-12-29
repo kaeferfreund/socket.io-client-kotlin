@@ -6,10 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## 18.0.0 — 2026-12-29
 
-Updates every outdated dependency, among them OkHttp with a block for compromised
-certificates. The version number now matches the Swift client 18.0.0. The public
-API and the behaviour of the client are unchanged from 17.2.0. The one breaking
-change concerns apps that use `socketio-serialization` with Kotlin 2.2.
+Updates OkHttp, the AndroidX libraries, Kotlin and the build tools; OkHttp now
+blocks compromised certificates. The version number now matches the Swift client
+18.0.0. The public API and the behaviour of the client are unchanged from 17.2.0.
+The one breaking change concerns apps that use `socketio-serialization` with
+Kotlin 2.2.
 
 ### Breaking changes
 
@@ -25,6 +26,11 @@ change concerns apps that use `socketio-serialization` with Kotlin 2.2.
 - OkHttp 5.5.1 (from 5.5.0) blocks eight compromised eMudhra intermediate
   certificates. This protects JVMs and Android devices without Google Play
   Services; devices with Play Services received the block from Google.
+
+### Dependencies
+
+- `socketio-android` uses `androidx.tracing` 2.0.5 (from 1.3.0) and
+  `androidx.lifecycle` 2.11.1 (from 2.11.0).
 
 ### Build
 
