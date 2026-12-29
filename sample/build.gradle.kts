@@ -4,7 +4,10 @@ plugins {
 
 android {
     namespace = "io.github.kaeferfreund.socketio.sample"
-    compileSdk = 37
+    // Compose 1.13 requires the 37.1 APIs; the library itself stays on 37.
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     defaultConfig {
         applicationId = "io.github.kaeferfreund.socketio.sample"
         minSdk = 26

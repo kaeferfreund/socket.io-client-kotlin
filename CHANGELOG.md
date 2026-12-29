@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### Security
+
+- OkHttp 5.5.1 (from 5.5.0) blocks eight compromised eMudhra intermediate
+  certificates. This protects JVMs and Android devices without Google Play
+  Services; devices with Play Services received the block from Google.
+
+### Dependencies
+
+- `socketio-serialization` uses kotlinx.serialization 1.13 (from 1.11) and the
+  Kotlin 2.4.10 standard library it needs. Apps need Kotlin 2.3 or newer for
+  this module: Kotlin 2.2, which was never documented as supported for it but
+  worked with 1.11, no longer compiles against it. The other modules still work
+  with Kotlin 2.2.
+- Built with Kotlin 2.5.0, still for language and API version 2.2.
+
 ## 17.2.0 — 2026-11-21
 
 Polling now follows redirects to other origins, like browsers and the Swift

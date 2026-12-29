@@ -9,7 +9,7 @@ addresses.
 
 ## Set up and validate
 
-You need JDK 17 and 21, the Android SDK (platform 37), Node.js 24, Python 3.9+ and the OpenSSL CLI.
+You need JDK 17 and 21, the Android SDK (platforms 37.0 and 37.1), Node.js 24, Python 3.9+ and the OpenSSL CLI.
 The [testing guide](Documentation/Development/Testing.md#local-setup) lists what
 each tool is used for.
 

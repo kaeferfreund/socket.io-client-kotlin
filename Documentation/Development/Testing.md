@@ -10,7 +10,7 @@ the exact commit you intend to ship.
 | Tool | Version | Used for |
 | --- | --- | --- |
 | JDK | 17 and 21 | 17 builds everything; Robolectric runs the Android unit tests on 21 (Gradle toolchains find both) |
-| Android SDK | platform 37 | `socketio-android`, `sample`, `consumer`; set `sdk.dir` in `local.properties` or `ANDROID_HOME` |
+| Android SDK | platforms 37.0 and 37.1 | 37.0 for `socketio-android` and `consumer`, 37.1 for `sample`; set `sdk.dir` in `local.properties` or `ANDROID_HOME` |
 | Node.js | 24 | End-to-end fixtures, parser differential, upstream suites |
 | Python | 3.9+ | Validators |
 | OpenSSL | CLI on `PATH` | The TLS fixtures generate throwaway certificates per run |
@@ -26,8 +26,9 @@ Android lint and the public API check (`apiCheck`). The end-to-end harness
 installs the fixture dependencies on first use and starts one Node process per
 server; the processes end with the JVM even when a run is killed.
 
-On Linux/aarch64 Robolectric has no native runtime for SDK 35+, so the Android
-unit tests run on SDK 34 there and on SDK 34, 36 and 37 elsewhere.
+Robolectric had no native runtime for Linux/aarch64 before 4.18, so the Android
+unit tests run on SDK 34 there and on SDK 34, 36 and 37 elsewhere. The limit
+stays until the newer SDKs have been verified on such a machine.
 
 ## Suites
 

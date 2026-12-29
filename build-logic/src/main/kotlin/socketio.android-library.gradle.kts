@@ -31,7 +31,8 @@ android {
             test.javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
             // Robolectric's SDK 36+ sandboxes set FileDescriptor internals through SharedSecrets.
             test.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED", "--add-opens=java.base/java.io=ALL-UNNAMED")
-            // Robolectric's native runtime (SDK 35+) has no Linux/aarch64 build.
+            // Robolectric's native runtime (SDK 35+) had no Linux/aarch64 build before 4.18;
+            // the newer SDKs have not been verified there yet.
             val arch = System.getProperty("os.arch")
             if (System.getProperty("os.name").startsWith("Linux") && (arch == "aarch64" || arch == "arm64")) {
                 test.systemProperty("robolectric.enabledSdks", "34")
@@ -45,19 +46,8 @@ android {
     }
 }
 
-// Consumers compile against this metadata: an app on the Kotlin version that
-// AGP 9 bundles (2.2) must be able to read it, so the published modules target
-// language and API version 2.2 and depend on the 2.2 standard library, whatever
-// compiler builds them.
 kotlin {
-    coreLibrariesVersion = "2.2.20"
-    compilerOptions {
-        languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
-        apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
-    }
-}
-
-kotlin {
+    targetPublishedKotlin()
     explicitApi()
     compilerOptions {
         allWarningsAsErrors.set(true)
