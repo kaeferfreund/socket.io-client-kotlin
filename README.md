@@ -16,7 +16,7 @@
   <a href="gradle/libs.versions.toml"><img src="https://img.shields.io/badge/Kotlin-2.5-7F52FF?logo=kotlin&amp;logoColor=white" alt="Kotlin 2.5"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/Android-API%2026%2B-3DDC84?logo=android&amp;logoColor=white" alt="Android API 26+"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/JVM-17%2B-E76F00?logo=openjdk&amp;logoColor=white" alt="JVM 17+"></a>
-  <a href="#coverage"><img src="https://img.shields.io/badge/line%20coverage-97.2%25-2EA44F" alt="Line coverage 97.2 %"></a>
+  <a href="#coverage"><img src="https://img.shields.io/badge/line%20coverage-97.4%25-2EA44F" alt="Line coverage 97.4 %"></a>
   <a href="#coverage"><img src="https://img.shields.io/badge/JS%20tests-252%2F252%20supported-2EA44F" alt="252 of 252 supported JavaScript tests ported"></a>
   <a href="#coverage"><img src="https://img.shields.io/badge/JS%20API-99%2F100-2EA44F" alt="99 of 100 applicable JavaScript API members"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0969DA" alt="MIT License"></a>
