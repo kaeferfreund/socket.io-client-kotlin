@@ -16,7 +16,7 @@
   <a href="gradle/libs.versions.toml"><img src="https://img.shields.io/badge/Kotlin-2.5-7F52FF?logo=kotlin&amp;logoColor=white" alt="Kotlin 2.5"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/Android-API%2026%2B-3DDC84?logo=android&amp;logoColor=white" alt="Android API 26+"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/JVM-17%2B-E76F00?logo=openjdk&amp;logoColor=white" alt="JVM 17+"></a>
-  <a href="#coverage"><img src="https://img.shields.io/badge/line%20coverage-97.2%25-2EA44F" alt="Line coverage 97.2 %"></a>
+  <a href="#coverage"><img src="https://img.shields.io/badge/line%20coverage-97.4%25-2EA44F" alt="Line coverage 97.4 %"></a>
   <a href="#coverage"><img src="https://img.shields.io/badge/JS%20tests-252%2F252%20supported-2EA44F" alt="252 of 252 supported JavaScript tests ported"></a>
   <a href="#coverage"><img src="https://img.shields.io/badge/JS%20API-99%2F100-2EA44F" alt="99 of 100 applicable JavaScript API members"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0969DA" alt="MIT License"></a>
@@ -92,7 +92,7 @@ dependencyResolutionManagement {
 
 // app/build.gradle.kts
 dependencies {
-    implementation("io.github.kaeferfreund.socketio:socketio-android:17.2.0")
+    implementation("io.github.kaeferfreund.socketio:socketio-android:18.0.0")
 }
 ```
 
@@ -113,9 +113,8 @@ Releases are published to Maven Central; GitHub Packages carries the same
 versions. 17.0.0 is only on GitHub Packages.
 The Swift client
 [kaeferfreund/socket.io-client-swift](https://github.com/kaeferfreund/socket.io-client-swift)
-is currently versioned separately, so the numbers differ: Kotlin 17.2 and Swift 18.0
-apply the same redirect and cookie rules. From the next major release on, both
-clients will carry the same version number. A version requirement installs a **published release**, not the development
+carries the same version number since 18.0.0. Before that the numbers differed: Kotlin
+17.2 and Swift 18.0 apply the same redirect and cookie rules. A version requirement installs a **published release**, not the development
 branch you are viewing; to try that, run `./gradlew publishToMavenLocal`, add
 `mavenLocal()` to the repositories and depend on the `VERSION_NAME` in
 `gradle.properties`.
@@ -205,7 +204,7 @@ parity, and emulator runs do not replace field tests on physical devices.
 ### Coverage
 
 Numbers from the validators and coverage reports of CI run
-[44910947461](https://github.com/kaeferfreund/socket.io-client-kotlin/actions/runs/44910947461),
+[52488402613](https://github.com/kaeferfreund/socket.io-client-kotlin/actions/runs/52488402613),
 recorded in [Documentation/ReviewEvidence](Documentation/ReviewEvidence/README.md);
 CI regenerates them on every run.
 
@@ -213,8 +212,8 @@ CI regenerates them on every run.
 
 | Scope | Lines | Branches | Methods |
 | --- | ---: | ---: | ---: |
-| JVM modules, every JVM suite including end-to-end | 97.3&nbsp;% (3 694/3 795) | 84.5&nbsp;% (2 756/3 263) | 92.5&nbsp;% (869/939) |
-| `socketio-android` under Robolectric | 92.1&nbsp;% (281/305) | 74.7&nbsp;% (124/166) | 87.1&nbsp;% (81/93) |
+| JVM modules, every JVM suite including end-to-end | 97.4&nbsp;% (3 695/3 795) | 84.4&nbsp;% (2 703/3 203) | 92.7&nbsp;% (870/939) |
+| `socketio-android` under Robolectric | 92.1&nbsp;% (281/305) | 74.7&nbsp;% (121/162) | 87.1&nbsp;% (81/93) |
 
 The Android numbers leave out the emulator tests, which Kover cannot measure. Most
 uncovered branches are defensive: nullable fallbacks, copy-builder defaults and

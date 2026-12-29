@@ -4,7 +4,22 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [semantic versioning](https://semver.org/).
 
-## Unreleased
+## 18.0.0 — 2026-12-29
+
+Updates OkHttp, the AndroidX libraries, Kotlin and the build tools; OkHttp now
+blocks compromised certificates. The version number now matches the Swift client
+18.0.0. The public API and the behaviour of the client are unchanged from 17.2.0.
+The one breaking change concerns apps that use `socketio-serialization` with
+Kotlin 2.2.
+
+### Breaking changes
+
+- **`socketio-serialization` needs Kotlin 2.3 or newer.** It uses
+  kotlinx.serialization 1.13 (from 1.11) and the Kotlin 2.4.10 standard library
+  that version declares, which the Kotlin 2.2 compiler cannot read. Kotlin 2.2
+  was never documented as supported for this module, but worked until 17.2.0.
+  Migration: update the app to Kotlin 2.3 or newer, or stay on 17.2.0. The other
+  modules still work with Kotlin 2.2, the version AGP 9 bundles.
 
 ### Security
 
@@ -14,12 +29,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Dependencies
 
-- `socketio-serialization` uses kotlinx.serialization 1.13 (from 1.11) and the
-  Kotlin 2.4.10 standard library it needs. Apps need Kotlin 2.3 or newer for
-  this module: Kotlin 2.2, which was never documented as supported for it but
-  worked with 1.11, no longer compiles against it. The other modules still work
-  with Kotlin 2.2.
+- `socketio-android` uses `androidx.tracing` 2.0.5 (from 1.3.0) and
+  `androidx.lifecycle` 2.11.1 (from 2.11.0).
+
+### Build
+
 - Built with Kotlin 2.5.0, still for language and API version 2.2.
+- The Maven POM of `socketio-serialization` names the standard library that
+  kotlinx.serialization needs, instead of the older 2.2.20. Maven still picks
+  2.2.20 if another module of this library is declared before it; declare
+  `kotlin-stdlib` yourself to be sure.
 
 ## 17.2.0 — 2026-11-21
 

@@ -53,7 +53,7 @@ public class SocketParserOptions(
  * markers, followed by one binary frame per attachment.
  *
  * As in JavaScript, nothing is escaped: the namespace is written verbatim
- * before a `,`, so it must not contain `,` or U+001E, and an application
+ * before a comma, so it must not contain a comma or U+001E, and an application
  * object shaped like a placeholder inside a binary packet is read as one by
  * the receiver. Do not build namespaces or such objects from untrusted input.
  */
