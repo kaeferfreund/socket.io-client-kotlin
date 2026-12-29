@@ -8,6 +8,7 @@ import io.github.kaeferfreund.socketio.parser.SocketIOPacket
 import io.github.kaeferfreund.socketio.parser.SocketIOPacketType
 import io.github.kaeferfreund.socketio.parser.SocketIOValue
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -353,8 +354,9 @@ public class Socket internal constructor(
         }
         val generation = ++connectGeneration
         val attempt = manager.currentAttempt()
-        providerJob =
-            manager.executor.scope.launch {
+        // Started once it is stored: a dispatcher that runs in place may finish it inside launch().
+        val job =
+            manager.executor.scope.launch(start = CoroutineStart.LAZY) {
                 val payload =
                     try {
                         Result.success(provider.provide(attempt))
@@ -377,6 +379,8 @@ public class Socket internal constructor(
                     onFailure = { emitConnectError(AuthProviderException(it)) },
                 )
             }
+        providerJob = job
+        job.start()
     }
 
     private fun sendConnectPacket(auth: Any?) {

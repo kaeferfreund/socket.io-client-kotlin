@@ -6,6 +6,7 @@ import io.github.kaeferfreund.socketio.testing.FakeSocketIOServer
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -445,6 +446,49 @@ class ReentrantCallTest {
             h.settle()
             assertTrue(errors.single() is AuthProviderException)
             assertTrue(socket.state.value is ConnectionState.Disconnected)
+        }
+
+    /** Runs in place what one of its own tasks launches, like `Dispatchers.Main.immediate`. */
+    private class InPlaceMain(
+        private val queue: CoroutineDispatcher,
+    ) : MainCoroutineDispatcher() {
+        private var running = false
+
+        override val immediate get() = this
+
+        override fun isDispatchNeeded(context: CoroutineContext) = !running
+
+        override fun dispatch(
+            context: CoroutineContext,
+            block: Runnable,
+        ) = queue.dispatch(context) {
+            running = true
+            try {
+                block.run()
+            } finally {
+                running = false
+            }
+        }
+    }
+
+    @Test
+    fun aProviderThatFailsAtOnceOnADispatcherThatRunsInPlaceIsAskedAgain() =
+        runClientTest {
+            val h = clientHarness { namespace("/admin") }
+            var calls = 0
+            val provider = AuthProvider { if (++calls == 1) error("no token yet") else mapOf("token" to "t") }
+            val manager = h.manager { dispatcher = InPlaceMain(StandardTestDispatcher(testScheduler)) }
+            // Keeps the connection open.
+            manager.socket("/")
+            h.settle()
+            val socket = manager.socket("/admin", SocketOptions { authProvider = provider })
+            h.settle()
+            assertEquals(1, calls)
+            assertFalse(socket.connected)
+            socket.connect()
+            h.settle()
+            assertEquals(2, calls)
+            assertTrue(socket.connected)
         }
 
     // ---- Callback order -------------------------------------------------------------------------
