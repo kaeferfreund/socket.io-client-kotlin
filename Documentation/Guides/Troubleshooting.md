@@ -122,9 +122,14 @@ the server emits to `/chat`.
 `newListener` and `removeListener` cannot be emitted; `on` with these names
 receives the lifecycle events, not server events.
 
-**Listener registered twice.** The setup block of `manager.socket(nsp) { … }` runs
-on every call, also for an existing socket. Calling it repeatedly adds duplicate
-listeners. Keep the returned `Socket`, or cancel the `Subscription`s.
+**Listener registered twice.** `manager.socket(nsp)` returns the same socket every
+time. Its setup block runs only when the socket is created, but every `on(…)` on the
+returned socket adds another listener. Register in the setup block, or cancel the
+`Subscription`s.
+
+**Setup block did not run.** The namespace already has a socket: the block of the
+first `manager.socket(nsp) { … }` call counts. Add further listeners to the returned
+socket.
 
 **Main thread busy.** With `android(context)`, callbacks queue on the main thread;
 a long operation there delays every event.
@@ -135,7 +140,7 @@ a long operation there delays every event.
   disconnects and never called. Use `socket.timeout(d)` or `ackTimeout`.
 - The server handler did not call its callback, or declared it as a different
   parameter.
-- `socket.volatile` emits are discarded when the transport is not writable.
+- `socket.volatile` emits are discarded when the connection is open but busy.
 - With `retries`, emits are sent one at a time; an unacknowledged first packet holds
   the queue until it times out.
 

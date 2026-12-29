@@ -126,6 +126,10 @@ Notes:
 - `requestTimeout` applies to polling only. OkHttp's read timeout is always
   disabled for the transports because a long poll legitimately waits a full
   heartbeat interval; the heartbeat detects dead connections.
+- A polling POST carries events, so it is sent at most once. When its connection
+  breaks before an answer, the request fails and the client reconnects, where OkHttp
+  would repeat it on another connection. An `Authenticator` or a redirect still sends
+  it again, because the server then answered without handling it.
 - A polling body larger than `maxPollingResponseBytes`, or a handshake outside
   `handshakeLimits`, fails the connection with a transport error
   (`"xhr poll error"` or `"invalid handshake"`).
@@ -257,7 +261,9 @@ follow-ups the request fails. On every hop:
 - **Certificate pins.** With pins configured (`TlsPolicy` or the base client's
   `CertificatePinner`, also wildcard patterns), a redirect from a pinned host to
   another host is followed only when a pin covers that host too, so pinning is
-  never silently lost. Redirects within a host keep working, and pins for other
+  never silently lost. Host names are compared as OkHttp's pinner does, so
+  `api.example.com.` (with a trailing dot) is not covered by the pins of
+  `api.example.com`. Redirects within a host keep working, and pins for other
   hosts do not restrict a server they do not cover. Pins declared only in
   Android's Network Security Config are not visible to the client and do not
   restrict redirects; declare them in `TlsPolicy` as well.
@@ -348,7 +354,8 @@ thread; they hand work to the executor and return immediately.
 
 With `callbackDispatcher = null`, listeners run directly on the executor, which
 keeps the exact JavaScript ordering. A listener that blocks then stalls the
-connection, heartbeats included. With a dispatcher, callbacks are posted there,
+connection, heartbeats included. With a dispatcher, callbacks are posted there one
+at a time and in order, also when it has several threads,
 and what a listener calls from there (`emit`, `ack.send`, `disconnect`, …) is
 queued on the executor like a call from any other thread.
 In both cases: **never block in a listener** — no network or disk I/O, no

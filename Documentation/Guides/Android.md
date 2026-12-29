@@ -71,6 +71,11 @@ resolver. Set
 it to `false` if the app manages routing itself (for example
 `ConnectivityManager.bindProcessToNetwork`).
 
+If Android refuses the network callback (some Android 11 devices throw a
+`SecurityException` although the permission is granted), the client logs a warning
+and works without it: `networkStatus` is `null` and a lost network is found by the
+heartbeat.
+
 ### Network status
 
 `manager.networkStatus` (extension property) publishes the default network as a

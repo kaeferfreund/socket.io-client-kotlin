@@ -146,6 +146,9 @@ This means:
 - an event is sent up to `retries + 1` times, each try with a fresh acknowledgement
   id; a timeout or a disconnect counts as a failed try, and the queue resumes after
   reconnecting;
+- a try starts only on a connection whose heartbeat is still valid. After standby, the
+  event waits for the new connection instead of being written to the dead one, and a
+  try in flight is never sent a second time beside itself;
 - after the last failed try, your callback receives the last error
   (`AckTimeoutException` or `SocketDisconnectedException`) and the queue moves on;
 - the server's acknowledgement arguments are always delivered as a success; unlike
@@ -171,6 +174,9 @@ io.of("/orders").on("connection", (socket) => {
 
 Volatile emits bypass the queue. Cancelling an `emitWithAck` removes its event from
 the retry queue; the acknowledgement of a try already sent is ignored.
+
+`retries` covers the client's own tries only. Without it, an event is written once: a
+polling request whose connection breaks is not repeated in the background.
 
 ## Acknowledging server requests
 

@@ -172,6 +172,23 @@ and do not change a certified assertion:
   session boundaries. Well-behaved servers see no difference; the details are in
   the compatibility guide (`URL parsing`, `Stricter session handling`,
   `Engine.IO connection hardening`).
+- Some situations in which JavaScript loses a connection, or sends or delivers an
+  event twice or in the wrong session, are handled on purpose:
+  - `open()` during a reconnection delay ends the waiting cycle and starts the
+    backoff over. JavaScript stays in the cycle without a timer and never
+    reconnects on its own again.
+  - Each packet of a polling response is handled completely, listeners included,
+    before the next one, so an event of the old session cannot reach the new one.
+  - With `retries`, a try starts only while the heartbeat is valid, and a try in
+    flight is not sent a second time.
+  - A connection that ends before it opened fails the attempt at once, and
+    `open(callback)` always reports an outcome.
+  - A refusal of a second CONNECT does not touch the connected socket, turning
+    `reconnection` on again takes effect at once, and `tryAllTransports` drops the
+    transport that failed instead of the first in the list.
+
+  See `Reconnection and delivery` in the compatibility guide. `ConnectionPhaseTest`
+  and `EmitLifecycleTest` hold the evidence.
 - Payloads are `SocketIOValue` trees. Values are converted explicitly
   (`SocketIOValue.of`, kotlinx.serialization); there is no `toJSON()` hook.
 - Optional limits (text length, nesting depth, buffered packets, polling body
