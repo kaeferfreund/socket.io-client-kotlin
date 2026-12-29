@@ -2,19 +2,19 @@
   "jvm_all_suites": {
     "total": {
       "line": {
-        "covered": 3694,
+        "covered": 3695,
         "total": 3795,
-        "percent": 97.3
+        "percent": 97.4
       },
       "branch": {
-        "covered": 2756,
-        "total": 3263,
-        "percent": 84.5
+        "covered": 2703,
+        "total": 3203,
+        "percent": 84.4
       },
       "method": {
-        "covered": 869,
+        "covered": 870,
         "total": 939,
-        "percent": 92.5
+        "percent": 92.7
       }
     },
     "packages": {
@@ -25,9 +25,9 @@
           "percent": 97.9
         },
         "branch": {
-          "covered": 806,
-          "total": 915,
-          "percent": 88.1
+          "covered": 779,
+          "total": 887,
+          "percent": 87.8
         },
         "method": {
           "covered": 149,
@@ -42,9 +42,9 @@
           "percent": 91.1
         },
         "branch": {
-          "covered": 169,
+          "covered": 170,
           "total": 198,
-          "percent": 85.4
+          "percent": 85.9
         },
         "method": {
           "covered": 72,
@@ -76,8 +76,8 @@
           "percent": 98.4
         },
         "branch": {
-          "covered": 726,
-          "total": 897,
+          "covered": 721,
+          "total": 891,
           "percent": 80.9
         },
         "method": {
@@ -105,19 +105,19 @@
       },
       "io.github.kaeferfreund.socketio.engineio": {
         "line": {
-          "covered": 1244,
+          "covered": 1245,
           "total": 1274,
-          "percent": 97.6
+          "percent": 97.7
         },
         "branch": {
-          "covered": 916,
-          "total": 1094,
+          "covered": 894,
+          "total": 1068,
           "percent": 83.7
         },
         "method": {
-          "covered": 284,
+          "covered": 285,
           "total": 302,
-          "percent": 94.0
+          "percent": 94.4
         }
       }
     }
@@ -130,8 +130,8 @@
         "percent": 92.1
       },
       "branch": {
-        "covered": 124,
-        "total": 166,
+        "covered": 121,
+        "total": 162,
         "percent": 74.7
       },
       "method": {
@@ -148,8 +148,8 @@
           "percent": 92.1
         },
         "branch": {
-          "covered": 124,
-          "total": 166,
+          "covered": 121,
+          "total": 162,
           "percent": 74.7
         },
         "method": {
