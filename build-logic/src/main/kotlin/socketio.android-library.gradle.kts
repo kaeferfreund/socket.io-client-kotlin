@@ -31,7 +31,8 @@ android {
             test.javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(21)) })
             // Robolectric's SDK 36+ sandboxes set FileDescriptor internals through SharedSecrets.
             test.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED", "--add-opens=java.base/java.io=ALL-UNNAMED")
-            // Robolectric's native runtime (SDK 35+) has no Linux/aarch64 build.
+            // Robolectric's native runtime (SDK 35+) had no Linux/aarch64 build before 4.18;
+            // the newer SDKs have not been verified there yet.
             val arch = System.getProperty("os.arch")
             if (System.getProperty("os.name").startsWith("Linux") && (arch == "aarch64" || arch == "arm64")) {
                 test.systemProperty("robolectric.enabledSdks", "34")
@@ -54,6 +55,8 @@ kotlin {
     compilerOptions {
         languageVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
         apiVersion.set(org.jetbrains.kotlin.gradle.dsl.KotlinVersion.KOTLIN_2_2)
+        // Kotlin 2.5 deprecates 2.2 as a language version; every other warning stays an error.
+        freeCompilerArgs.add("-Xwarning-level=DEPRECATED_LANGUAGE_VERSION:disabled")
     }
 }
 

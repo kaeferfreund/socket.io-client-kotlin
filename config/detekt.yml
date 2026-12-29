@@ -33,6 +33,10 @@ style:
     active: false
   UnusedPrivateProperty:
     active: true
+  # On by default since detekt 2.0.0-alpha.7. Off, as before: the wire frames and JSON in
+  # the tests stay in one notation, and some need escapes that a raw string cannot express.
+  StringShouldBeRawString:
+    active: false
 naming:
   FunctionNaming:
     ignoreAnnotated: ['Test', 'Operation']

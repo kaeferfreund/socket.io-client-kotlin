@@ -9,9 +9,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import org.jetbrains.lincheck.datastructures.ModelCheckingOptions
+import org.jetbrains.lincheck.Lincheck
+import org.jetbrains.lincheck.LincheckSettings
 import org.jetbrains.lincheck.datastructures.Operation
-import org.jetbrains.lincheck.datastructures.StressOptions
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -71,7 +71,17 @@ class ConcurrencyTest {
 
     @Test
     fun theProtocolExecutorLinearizesUnsynchronizedState() {
-        StressOptions().iterations(30).invocationsPerIteration(200).threads(3).actorsPerThread(3).check(ConfinedCounter::class)
+        val settings =
+            LincheckSettings {
+                stress()
+                scenarioGeneration {
+                    randomScenarios = 30
+                    invocationsPerScenario = 200
+                    threads = 3
+                    operationsPerThread = 3
+                }
+            }
+        Lincheck.runConcurrentTest(settings, ConfinedCounter::class)
     }
 
     /** The socket's named-listener registry as a concurrent multiset. */
@@ -98,7 +108,17 @@ class ConcurrencyTest {
 
     @Test
     fun theListenerRegistryIsLinearizable() {
-        ModelCheckingOptions().iterations(20).invocationsPerIteration(500).threads(2).actorsPerThread(2).check(ListenerRegistry::class)
+        val settings =
+            LincheckSettings {
+                modelChecking()
+                scenarioGeneration {
+                    randomScenarios = 20
+                    invocationsPerScenario = 500
+                    threads = 2
+                    operationsPerThread = 2
+                }
+            }
+        Lincheck.runConcurrentTest(settings, ListenerRegistry::class)
     }
 
     /** Sequentially, a second `SocketIO.io` lookup of a namespace always gets a new connection; concurrently too. */

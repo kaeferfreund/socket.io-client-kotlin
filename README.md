@@ -13,7 +13,7 @@
 
 <p align="center">
   <a href="https://github.com/kaeferfreund/socket.io-client-kotlin/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/kaeferfreund/socket.io-client-kotlin/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI on main"></a>
-  <a href="gradle/libs.versions.toml"><img src="https://img.shields.io/badge/Kotlin-2.4-7F52FF?logo=kotlin&amp;logoColor=white" alt="Kotlin 2.4"></a>
+  <a href="gradle/libs.versions.toml"><img src="https://img.shields.io/badge/Kotlin-2.5-7F52FF?logo=kotlin&amp;logoColor=white" alt="Kotlin 2.5"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/Android-API%2026%2B-3DDC84?logo=android&amp;logoColor=white" alt="Android API 26+"></a>
   <a href="#requirements"><img src="https://img.shields.io/badge/JVM-17%2B-E76F00?logo=openjdk&amp;logoColor=white" alt="JVM 17+"></a>
   <a href="#coverage"><img src="https://img.shields.io/badge/line%20coverage-97.2%25-2EA44F" alt="Line coverage 97.2 %"></a>
@@ -70,7 +70,7 @@ The [migration guide](Documentation/Guides/Migration.md) maps the Java API to th
 
 | Component | Minimum / supported range |
 | --- | --- |
-| Language | Built with Kotlin 2.4 (explicit API mode); apps on Kotlin 2.2 or newer can use it (`socketio-serialization`: 2.3.20, as kotlinx.serialization 1.11 requires). JVM bytecode 17 |
+| Language | Built with Kotlin 2.5 (explicit API mode); apps on Kotlin 2.2 or newer can use it (`socketio-serialization`: 2.4.10, as kotlinx.serialization 1.13 requires). JVM bytecode 17 |
 | Android | `minSdk` 26 (Android 8.0), compiled against API 37 |
 | JVM | Java 17 or newer (server-side Kotlin, tests, tools) |
 | Server | Socket.IO 4.x, Engine.IO 4 |
