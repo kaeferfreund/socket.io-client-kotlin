@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainCoroutineDispatcher
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ThreadContextElement
 import kotlinx.coroutines.cancel
@@ -40,7 +41,10 @@ public class ProtocolExecutor(
     public val timeSource: TimeSource.WithComparableMarks = TimeSource.Monotonic,
 ) {
     @OptIn(ExperimentalCoroutinesApi::class)
-    private val serial: CoroutineDispatcher = dispatcher.limitedParallelism(1)
+    private val serial: CoroutineDispatcher =
+        // Main.immediate ignores the limit and would run queued work in the middle of the running task.
+        (if (dispatcher is MainCoroutineDispatcher && dispatcher === mainImmediate()) Dispatchers.Main else dispatcher)
+            .limitedParallelism(1)
 
     private val marker = Marker(this)
 
@@ -63,7 +67,7 @@ public class ProtocolExecutor(
     public fun execute(block: () -> Unit) {
         when {
             !isCurrent -> post(block)
-            publishing -> nextTick(block)
+            publishing -> nextTick { if (!isShutdown) block() }
             else -> block()
         }
     }
@@ -98,7 +102,7 @@ public class ProtocolExecutor(
         onRejected: () -> Unit,
     ) {
         if (isCurrent && (!publishing || inTask)) {
-            if (publishing) microtasks.addLast(block) else block()
+            if (publishing) microtasks.addLast { if (isShutdown) onRejected() else block() } else block()
             return
         }
         val started = AtomicBoolean(false)
@@ -205,6 +209,9 @@ public class ProtocolExecutor(
 
     private companion object {
         val CURRENT = ThreadLocal<ProtocolExecutor?>()
+
+        /** `null` without a main dispatcher, whose `immediate` throws. */
+        fun mainImmediate(): CoroutineDispatcher? = runCatching { Dispatchers.Main.immediate }.getOrNull()
     }
 }
 

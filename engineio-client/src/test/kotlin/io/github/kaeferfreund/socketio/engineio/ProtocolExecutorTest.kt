@@ -75,6 +75,27 @@ class ProtocolExecutorTest {
         }
 
     @Test
+    fun whatACollectorAskedForIsRejectedWhenTheTaskShutsTheExecutorDown() =
+        runTest {
+            val executor = ProtocolExecutor(StandardTestDispatcher(testScheduler), testScheduler.timeSource)
+            val flow = MutableStateFlow(0)
+            val order = ArrayList<String>()
+            backgroundScope.launch(Dispatchers.Unconfined) {
+                flow.collect { value ->
+                    if (value == 0) return@collect
+                    executor.execute { order += "ran" }
+                    executor.execute({ order += "ran" }, onRejected = { order += "rejected" })
+                }
+            }
+            executor.post {
+                executor.publish(flow, 1)
+                executor.shutdown()
+            }
+            advanceUntilIdle()
+            assertEquals(listOf("rejected"), order)
+        }
+
+    @Test
     fun nextTickRunsBeforeWorkQueuedEarlierLikeAMicrotask() =
         runTest {
             val executor = ProtocolExecutor(StandardTestDispatcher(testScheduler), testScheduler.timeSource)

@@ -3,6 +3,7 @@ package io.github.kaeferfreund.socketio.android
 import android.app.Application
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import io.github.kaeferfreund.socketio.ManagerEvent
 import io.github.kaeferfreund.socketio.SocketManager
@@ -10,9 +11,11 @@ import io.github.kaeferfreund.socketio.SocketManagerOptions
 import io.github.kaeferfreund.socketio.engineio.EngineHttpCallback
 import io.github.kaeferfreund.socketio.engineio.EngineHttpRequest
 import io.github.kaeferfreund.socketio.engineio.EngineHttpResponse
+import io.github.kaeferfreund.socketio.engineio.ProtocolExecutor
 import io.github.kaeferfreund.socketio.okhttp.OkHttpEngineClients
 import io.github.kaeferfreund.socketio.parser.SocketIOValue
 import io.github.kaeferfreund.socketio.testing.FakeSocketIOServer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -38,6 +41,7 @@ import java.net.InetAddress
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
+import kotlin.concurrent.thread
 import kotlin.time.Duration.Companion.seconds
 
 /** The Android stack beyond the lifecycle: starting offline, network quality, the real OkHttp path, tracing and JSON streaming. */
@@ -47,6 +51,23 @@ class AndroidPlatformTest {
     private val context: Application get() = ApplicationProvider.getApplicationContext()
 
     private fun connectivity(): ConnectivityManager = context.getSystemService(ConnectivityManager::class.java)
+
+    // Main.immediate runs what a task from another thread launches in place.
+    @Test
+    fun queuedWorkWaitsForTheRunningTaskAlsoOnTheImmediateMainDispatcher() {
+        val executor = ProtocolExecutor(Dispatchers.Main.immediate)
+        val order = ArrayList<Int>()
+        thread {
+            executor.post {
+                order += 1
+                executor.post { order += 3 }
+                order += 2
+            }
+        }.join()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(listOf(1, 2, 3), order)
+        executor.shutdown()
+    }
 
     // An app started in airplane mode must not burn its reconnection attempts before a network exists.
     @Test
