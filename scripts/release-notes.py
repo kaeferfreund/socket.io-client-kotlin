@@ -50,32 +50,27 @@ def render(version, commit, ci_url, jobs, changelog, parity, coverage):
 ## Install
 
 ```kotlin
-// settings.gradle.kts
-dependencyResolutionManagement {{
-    repositories {{
-        mavenCentral()
-    }}
-}}
-
 // app/build.gradle.kts
 dependencies {{
     implementation("{GROUP}:socketio-android:{version}")
 }}
 ```
 
-JVM applications depend on `socketio-okhttp` instead. The same artifacts are on
+JVM applications use `socketio-okhttp` instead. New here? Start with
+[Getting started]({REPO}/blob/{tag}/Documentation/Guides/GettingStarted.md). The artifacts are on
 [Maven Central](https://central.sonatype.com/artifact/{GROUP}/socketio-android/{version}) and
-[GitHub Packages](https://github.com/kaeferfreund?tab=packages&repo_name=socket.io-client-kotlin). See [Getting started]({REPO}/blob/{tag}/Documentation/Guides/GettingStarted.md)
-and the [changelog]({REPO}/blob/{tag}/CHANGELOG.md).
+[GitHub Packages](https://github.com/kaeferfreund?tab=packages&repo_name=socket.io-client-kotlin).
 
-## Release evidence
+<details>
+<summary><strong>How this release was tested</strong></summary>
 
-- Tag: `{tag}` → `{commit}`.
-- [CI of the tagged commit]({ci_url}): all {len(jobs)} jobs passed.
-- Parity gate: {parity['junit_passed_tests']} distinct tests passed on JDK 17 and end-to-end, 0 failed or skipped; all {parity['certified_runtime_rows']} supported runtime test declarations of the upstream client packages have contracts whose tests passed. [PARITY.md]({REPO}/blob/{tag}/PARITY.md) lists every boundary and deliberate difference; this is test parity for a defined scope, not universal JavaScript parity.
-- Line coverage: {percent(jvm)} of the JVM modules across every JVM suite, `socketio-android` under Robolectric {percent(android)}.
-- The release workflow published every module to Maven Central and GitHub Packages, then an independent build resolved `{version}` from Maven Central and compiled the README quick start.
-- Android runs are Robolectric and emulators only; no physical-device validation was made for this release.
+- Tag: `{tag}` → `{commit}`. [CI of the tagged commit]({ci_url}): all {len(jobs)} jobs passed.
+- {parity['junit_passed_tests']} distinct tests passed on JDK 17 and end-to-end, none failed or was skipped. They cover all {parity['certified_runtime_rows']} upstream JavaScript tests in the supported scope; [PARITY.md]({REPO}/blob/{tag}/PARITY.md) lists the boundaries.
+- Line coverage: {percent(jvm)} of the JVM modules, `socketio-android` under Robolectric {percent(android)}.
+- An independent build resolved `{version}` from Maven Central and compiled the README quick start.
+- Android was tested with Robolectric and on emulators, not on physical devices.
+
+</details>
 """
 
 
