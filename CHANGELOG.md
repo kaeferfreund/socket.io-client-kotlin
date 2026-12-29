@@ -16,7 +16,8 @@ All notable changes to this project are documented here. The format follows
   takes one round trip.
 - A namespace that was left before the server answered its CONNECT could never be
   joined again on that connection when the answer did not come. The wait now ends
-  after the connection timeout.
+  after the connection timeout. Once the server answers again, the client opens a new
+  connection, because a late answer could belong to the old credentials.
 - `connect()` in a disconnect listener also works during `manager.disconnect()`. The
   new connection was closed at once and the socket stayed disconnected.
 - An emit that another thread made just before a listener called

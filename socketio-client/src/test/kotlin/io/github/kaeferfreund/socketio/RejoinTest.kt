@@ -62,6 +62,8 @@ class RejoinTest {
         private val h: ClientHarness,
         private val asks: ((() -> Unit) -> Boolean)?,
     ) : EngineWebSocketClient {
+        val sent = ArrayList<String>()
+
         override fun connect(
             request: EngineWebSocketRequest,
             listener: EngineWebSocketListener,
@@ -70,6 +72,11 @@ class RejoinTest {
                 h.server.clients.webSocket!!
                     .connect(request, listener)
             return object : EngineWebSocketConnection by connection {
+                override fun send(
+                    text: String,
+                    compress: Boolean,
+                ): Boolean = connection.send(text, compress).also { sent += text }
+
                 override fun whenRead(read: () -> Unit): Boolean = asks?.invoke(read) ?: false
             }
         }
@@ -113,6 +120,29 @@ class RejoinTest {
             reads[2]()
             h.settle()
             assertTrue(socket.connected)
+        }
+
+    @Test
+    fun laterPacketsOfOthersDoNotProlongTheWait() =
+        runClientTest {
+            val h = clientHarness { namespace("/a") }
+            val lastSent = ArrayList<String>()
+            lateinit var webSockets: WebSockets
+            webSockets = WebSockets(h) { lastSent.add(webSockets.sent.last()) }
+            val manager =
+                h.manager {
+                    transports = listOf("websocket")
+                    clients = EngineClients(null, webSockets)
+                }
+            val main = manager.socket("/")
+            val socket = manager.socket("/a")
+            h.settle()
+            h.onExecutor(manager) {
+                socket.disconnect()
+                main.emit("later")
+            }
+            assertEquals(listOf("41/a,"), lastSent)
+            assertEquals("""42["later"]""", webSockets.sent.last())
         }
 
     @Test
@@ -233,36 +263,51 @@ class RejoinTest {
                     advance(h, expected / 5)
                     socket.disconnect().connect()
                 }
-                server.ignoring = false
                 advance(h, expected / 5 - 1.milliseconds)
-                assertFalse(socket.connected)
+                assertEquals(1, server.ignored)
                 advance(h, 1.milliseconds)
-                assertTrue(socket.connected && main.connected)
+                assertEquals(2, server.ignored)
+                // The others keep their connection while the server answers neither.
+                assertTrue(main.connected)
                 assertEquals(1, h.server.engine.sessions.size)
+                server.ignoring = false
+                socket.disconnect().connect()
+                advance(h, expected + 5.seconds)
+                assertTrue(socket.connected && main.connected)
             }
         }
 
     @Test
-    fun aSecondSessionFromAnOverdueAnswerEndsWithACleanConnection() =
+    fun aLateAnswerIsNotTakenForTheNextConnect() =
         runClientTest {
-            val h = clientHarness { namespace("/a") }
-            val server = Ignoring(h)
-            val manager = h.manager { timeout = 5.seconds }
-            manager.socket("/")
-            h.settle()
-            val socket = manager.socket("/a")
-            h.settle()
-            socket.disconnect().connect()
-            server.ignoring = false
-            advance(h, 5.seconds)
-            val uncertain = socket.id
-            h.session().send("""0/a,{"sid":"late"}""")
-            h.settle()
-            assertFalse(socket.connected)
-            advance(h, 10.seconds)
-            assertTrue(socket.connected)
-            assertTrue(socket.id != uncertain && socket.id != "late")
-            assertEquals(2, h.server.engine.sessions.size)
+            // The answer to the CONNECT of A arrives before or after the one of B; it may be a refusal.
+            for (late in listOf("""0/a,{"sid":"late"}""", """4/a,{"message":"expired"}""")) {
+                for (first in listOf(true, false)) {
+                    val h = clientHarness { namespace("/a") }
+                    val server = Ignoring(h)
+                    val manager = h.manager { timeout = 5.seconds }
+                    manager.socket("/")
+                    h.settle()
+                    val socket = manager.socket("/a")
+                    val ids = ArrayList<String?>()
+                    val refusals = ArrayList<Throwable>()
+                    socket.onConnect { ids += socket.id }
+                    socket.onConnectError { if (it is SocketConnectException) refusals += it }
+                    h.settle()
+                    socket.disconnect().connect()
+                    server.ignoring = !first
+                    advance(h, 5.seconds)
+                    if (!first) h.session().send(late)
+                    h.settle()
+                    server.ignoring = false
+                    assertFalse(socket.connected)
+                    advance(h, 10.seconds)
+                    assertTrue(socket.connected)
+                    assertEquals(listOf(socket.id), ids)
+                    assertTrue(refusals.isEmpty() && "late" !in ids)
+                    assertEquals(2, h.server.engine.sessions.size)
+                }
+            }
         }
 
     @Test

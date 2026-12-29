@@ -176,7 +176,7 @@ public class SocketManager(
     /** Gave up an unanswered CONNECT, with the timer that ends the wait for its answer. */
     private val givenUpConnects = HashMap<String, Cancellable>()
 
-    /** That time was up, so the answer may still arrive beside the one to a later CONNECT. */
+    /** That time was up: the next answer may still be the one to that CONNECT. */
     private val overdueConnects = HashSet<String>()
 
     /** Sent a DISCONNECT the server may not have read yet, with the timer that ends the wait for that. */
@@ -718,7 +718,7 @@ public class SocketManager(
         executor.nextTick {
             when {
                 packet.nsp in givenUpConnects -> onGivenUpSession(packet)
-                packet.type == SocketIOPacketType.CONNECT && isOverdueAnswer(packet.nsp) -> onOverdueSession(packet)
+                packet.nsp in overdueConnects && packet.answersConnect -> onOverdueAnswer(packet)
                 else -> emit(ManagerEvent.Packet(packet))
             }
         }
@@ -786,30 +786,30 @@ public class SocketManager(
     /** Ends the session of a CONNECT that was given up before its answer, then lets the next one start. */
     private fun onGivenUpSession(packet: SocketIOPacket) {
         emitToApplication(ManagerEvent.Packet(packet))
-        val accepted = packet.type == SocketIOPacketType.CONNECT
-        if (!accepted && packet.type != SocketIOPacketType.CONNECT_ERROR) return
+        if (!packet.answersConnect) return
         // A listener called above may have closed the connection.
         val deadline = givenUpConnects.remove(packet.nsp) ?: return
         deadline.cancel()
         rememberSession(packet.nsp)
-        if (accepted) leave(packet.nsp) else nsps[packet.nsp]?.onopen()
+        if (packet.type == SocketIOPacketType.CONNECT) leave(packet.nsp) else nsps[packet.nsp]?.onopen()
     }
 
-    /** Whether a CONNECT for [nsp] is the late answer to one that was replaced after its time was up. */
-    private fun isOverdueAnswer(nsp: String): Boolean = nsp in overdueConnects && nsps[nsp]?.awaitsAnswer != true
+    private val SocketIOPacket.answersConnect: Boolean
+        get() = type == SocketIOPacketType.CONNECT || type == SocketIOPacketType.CONNECT_ERROR
 
     /**
-     * Both the overdue CONNECT and the one after it were accepted, so the server has a session too
-     * many. Nothing tells which of them the socket uses; only a new connection sorts that out.
+     * Nothing in an answer tells whether it belongs to the overdue CONNECT, with its old
+     * credentials, or to the one sent since. A socket that waits for one, or uses one, needs a
+     * connection on which there is only one CONNECT.
      */
-    private fun onOverdueSession(packet: SocketIOPacket) {
+    private fun onOverdueAnswer(packet: SocketIOPacket) {
         emitToApplication(ManagerEvent.Packet(packet))
         // A listener called above may have closed the connection.
         if (!overdueConnects.remove(packet.nsp)) return
         rememberSession(packet.nsp)
         if (nsps[packet.nsp]?.isActive == true) {
             engineErrorClose(EngineIOException("the server answered a CONNECT for ${packet.nsp} after its time was up"))
-        } else {
+        } else if (packet.type == SocketIOPacketType.CONNECT) {
             leave(packet.nsp)
         }
     }

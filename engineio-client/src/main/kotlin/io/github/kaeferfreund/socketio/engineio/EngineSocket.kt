@@ -302,12 +302,12 @@ public class EngineSocket(
         buffer.subList(0, sent).clear()
         prevBufferLen = 0
         drainedPackets += sent
-        val transport = transport
-        if (buffer.isEmpty()) events.emit(EngineEvent.Drain) else flush()
+        // Before the next packets are handed over, which these do not have to wait for.
         while (readWaiters.isNotEmpty() && readWaiters.first().first <= drainedPackets) {
             val block = readWaiters.removeFirst().second
             transport?.whenRead(block)
         }
+        if (buffer.isEmpty()) events.emit(EngineEvent.Drain) else flush()
     }
 
     /**

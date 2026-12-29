@@ -77,9 +77,6 @@ public class Socket internal constructor(
     private var connectPending = false
     private var connectSentAt: TimeMark? = null
 
-    /** Whether an answer from the server to a CONNECT belongs to this socket. */
-    internal val awaitsAnswer: Boolean get() = connectPending
-
     /** Counts ended namespace sessions; an acknowledgement belongs to the session it was received in. */
     private var sessionEpoch = 0L
 

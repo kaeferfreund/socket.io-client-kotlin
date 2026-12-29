@@ -186,8 +186,9 @@ and do not change a certified assertion:
   - A namespace that is joined again right after it was left waits until the server
     has read its DISCONNECT, because the server closes the whole connection for a
     CONNECT it reads together with it. The answer to the request tells that with
-    polling, a pong on a WebSocket (`PeerReadsTest`). A given up CONNECT without an answer holds the
-    next one back for at most the connection timeout.
+    polling, a pong on a WebSocket (`PeerReadsTest`). A given up CONNECT without an
+    answer holds the next one back for at most the connection timeout; an answer
+    after that is not used, but leads to a new connection.
   - `connect()` in a disconnect listener also works during `manager.disconnect()`.
   - With `retries`, a try starts only while the heartbeat is valid, and a try in
     flight is not sent a second time.
