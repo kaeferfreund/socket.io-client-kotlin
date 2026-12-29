@@ -19,6 +19,9 @@ All notable changes to this project are documented here. The format follows
   after the connection timeout.
 - `connect()` in a disconnect listener also works during `manager.disconnect()`. The
   new connection was closed at once and the socket stayed disconnected.
+- An emit that another thread made just before a listener called
+  `clearRecoveryState()` could be sent in the session of the next user. It is now
+  dropped, and its acknowledgement fails.
 
 ## 18.0.0 — 2026-12-29
 

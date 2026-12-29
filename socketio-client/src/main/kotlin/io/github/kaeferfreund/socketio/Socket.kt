@@ -25,6 +25,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration
@@ -226,13 +227,19 @@ public class Socket internal constructor(
      * acknowledgements of other emits it already sent are still answered.
      */
     public fun clearRecoveryState(): Socket {
+        val call = clearCalls.incrementAndGet()
         executor.execute {
+            clearedCalls = maxOf(clearedCalls, call)
             pid = null
             lastOffset = null
             dropPending()
         }
         return this
     }
+
+    /** Calls of [clearRecoveryState], and the last one that took effect. */
+    private val clearCalls = AtomicInteger()
+    private var clearedCalls = 0
 
     /** Drops what is waiting to be sent or delivered; see [clearRecoveryState]. */
     private fun dropPending() {
@@ -813,10 +820,14 @@ public class Socket internal constructor(
             val reportsErrors = withError || (flags.timeout ?: options.ackTimeout) != null || (options.retries > 0 && !flags.volatile)
             if (ack != null && reportsErrors) ack(error, emptyList())
         }
+        val cleared = clearCalls.get()
         executor.execute(
             {
                 if (handle?.cancelled == true) return@execute
-                if (terminated) reject() else emitOnExecutor(OutgoingEvent(name, args), flags, ack, withError, handle)
+                // clearRecoveryState() on the executor overtakes an emit another thread made before
+                // it. Unless that emit goes out at once, it would wait for the next session.
+                val outlived = cleared < clearedCalls && (!canSend() || (options.retries > 0 && !flags.volatile))
+                if (terminated || outlived) reject() else emitOnExecutor(OutgoingEvent(name, args), flags, ack, withError, handle)
             },
             onRejected = reject,
         )
