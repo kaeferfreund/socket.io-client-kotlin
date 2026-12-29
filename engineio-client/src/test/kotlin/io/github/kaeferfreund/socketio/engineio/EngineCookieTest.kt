@@ -159,11 +159,13 @@ class EngineCookieTest {
             "Sun, 06 Nov 1994",
             "Sun, 31 Feb 1994 08:49:37 GMT x",
             "06 Nov 1994 25:00:00",
-            "Fri, 31 Feb 2023 08:49:37 GMT",
-            "Thu, 06 Nov 1500 08:49:37 GMT",
+            "Tue, 31 Feb 2023 08:49:37 GMT",
+            "Tue, 06 Nov 1500 08:49:37 GMT",
             "Nov 6 1500 08:49:37",
         )) {
             assertEquals(null, EngineCookie.parse("a=b; Expires=$invalid")!!.expires, invalid)
+            // It is ignored, so a valid one before it still counts.
+            assertEquals(november, EngineCookie.parse("a=b; Expires=Sun, 06 Nov 1994 08:49:37 GMT; Expires=$invalid")!!.expires, invalid)
         }
     }
 }

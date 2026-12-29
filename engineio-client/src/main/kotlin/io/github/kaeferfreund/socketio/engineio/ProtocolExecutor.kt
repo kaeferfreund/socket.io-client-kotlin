@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ThreadContextElement
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
@@ -26,7 +27,8 @@ import kotlin.time.TimeSource
  *
  * Work submitted with [execute] runs inline when the caller is already on this
  * executor (so a listener that emits keeps the JavaScript ordering) and is
- * queued in FIFO order otherwise. Timers run on the same executor.
+ * queued in FIFO order otherwise. Timers run on the same executor. A collector
+ * of a published flow is the exception: see [publish].
  *
  * @param dispatcher the dispatcher to run on; it is limited to parallelism 1.
  *   Tests pass a `StandardTestDispatcher` to run on virtual time.
@@ -55,10 +57,34 @@ public class ProtocolExecutor(
     /** Microtasks of the running task (JavaScript's `nextTick` queue). Executor only. */
     private val microtasks = ArrayDeque<() -> Unit>()
     private var inTask = false
+    private var publishing = false
 
     /** Runs [block] now if already on this executor, otherwise queues it. */
     public fun execute(block: () -> Unit) {
-        if (isCurrent) block() else post(block)
+        when {
+            !isCurrent -> post(block)
+            publishing -> nextTick(block)
+            else -> block()
+        }
+    }
+
+    /**
+     * Sets [flow] to [value]. A collector on `Dispatchers.Unconfined` runs inside this call, in the
+     * middle of a protocol step: what it asks for (a disconnect, an emit) runs right after the
+     * running task, so no step ever finds the state changed under it. Executor only.
+     */
+    @InternalSocketIOApi
+    public fun <T> publish(
+        flow: MutableStateFlow<T>,
+        value: T,
+    ) {
+        val outer = publishing
+        publishing = true
+        try {
+            flow.value = value
+        } finally {
+            publishing = outer
+        }
     }
 
     /**
@@ -71,8 +97,8 @@ public class ProtocolExecutor(
         block: () -> Unit,
         onRejected: () -> Unit,
     ) {
-        if (isCurrent) {
-            block()
+        if (isCurrent && (!publishing || inTask)) {
+            if (publishing) microtasks.addLast(block) else block()
             return
         }
         val started = AtomicBoolean(false)

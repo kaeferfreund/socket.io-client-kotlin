@@ -54,7 +54,8 @@ public class EngineCookie(
                 if (eq < 0) continue
                 val attribute = parts[j].substring(eq + 1).trim()
                 when (parts[j].substring(0, eq).trim().lowercase(Locale.ROOT)) {
-                    "expires" -> expires = parseCookieDate(attribute)
+                    // An invalid date is ignored, also after a valid one (RFC 6265 5.2.1).
+                    "expires" -> parseCookieDate(attribute)?.let { expires = it }
 
                     "max-age" ->
                         attribute.toLongOrNull()?.let { maxAge ->

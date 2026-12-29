@@ -184,6 +184,8 @@ public class EngineSocket(
                 transport.events.on<TransportEvent.Error, TransportEvent> { onError(it.error) },
                 transport.events.on<TransportEvent.Close, TransportEvent> { onTransportClose(it.details) },
             )
+        // A custom transport may already have failed inside open(), before anything listened.
+        if (transport.readyState == TransportState.CLOSED) executor.post { if (this.transport === transport) onTransportClose(null) }
     }
 
     private fun clearTransportListeners() {
