@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## 18.0.0 — 2026-12-29
 
-Updates every dependency, among them OkHttp with a block for compromised
+Updates every outdated dependency, among them OkHttp with a block for compromised
 certificates. The version number now matches the Swift client 18.0.0. The public
 API and the behaviour of the client are unchanged from 17.2.0. The one breaking
 change concerns apps that use `socketio-serialization` with Kotlin 2.2.
