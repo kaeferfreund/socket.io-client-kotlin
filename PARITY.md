@@ -188,6 +188,7 @@ and do not change a certified assertion:
     written (WebSocket, which has no answer), because the server closes the whole
     connection for a CONNECT it reads together with it. A given up CONNECT without an answer holds the
     next one back for at most the connection timeout.
+  - `connect()` in a disconnect listener also works during `manager.disconnect()`.
   - With `retries`, a try starts only while the heartbeat is valid, and a try in
     flight is not sent a second time.
   - A connection that ends before it opened fails the attempt at once, and

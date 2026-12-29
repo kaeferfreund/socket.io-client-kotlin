@@ -17,6 +17,8 @@ All notable changes to this project are documented here. The format follows
 - A namespace that was left before the server answered its CONNECT could never be
   joined again on that connection when the answer did not come. The wait now ends
   after the connection timeout.
+- `connect()` in a disconnect listener also works during `manager.disconnect()`. The
+  new connection was closed at once and the socket stayed disconnected.
 
 ## 18.0.0 — 2026-12-29
 

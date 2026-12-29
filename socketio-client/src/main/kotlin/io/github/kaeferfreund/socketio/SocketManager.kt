@@ -405,8 +405,12 @@ public class SocketManager(
      */
     public fun disconnect() {
         executor.execute {
+            val current = engine
             for (socket in nsps.values) socket.disconnectOnExecutor()
-            closeOnExecutor()
+            // A disconnect listener may have called connect(). JavaScript closes that connection
+            // too, and nothing opens another one for the socket that waits for it.
+            if (engine === current || readyState == ManagerState.CLOSED) closeOnExecutor()
+            if (readyState == ManagerState.CLOSED && nsps.values.any { it.isActive }) openOnExecutor(null)
         }
     }
 
