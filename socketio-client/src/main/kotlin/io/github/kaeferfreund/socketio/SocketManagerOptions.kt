@@ -62,7 +62,12 @@ public class SocketBufferLimits(
     }
 }
 
-/** Observes outgoing emits, for apps that persist unsent work (for example with WorkManager). */
+/**
+ * Observes outgoing emits, for apps that persist unsent work (for example with WorkManager).
+ *
+ * With [SocketOptions.retries], [onSent] is called for every try, and [onDropped] only for an
+ * emit that never had one. After [SocketManager.close], [onDropped] may run on the emitting thread.
+ */
 public interface OutgoingInterceptor {
     /** The emit was buffered because the socket is not connected. */
     public fun onBuffered(event: OutgoingEvent) {}
@@ -234,6 +239,8 @@ public class SocketManagerOptions private constructor(
          * Dispatcher for listener callbacks. `null` (the default in the core)
          * calls listeners directly on the protocol executor, which keeps the
          * JavaScript ordering; the Android module defaults to the main thread.
+         * Callbacks run one at a time and in order, also on a dispatcher with
+         * several threads.
          */
         public var callbackDispatcher: CoroutineDispatcher? = from?.callbackDispatcher
 
