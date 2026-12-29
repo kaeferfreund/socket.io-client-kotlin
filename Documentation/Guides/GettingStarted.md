@@ -68,7 +68,10 @@ dependencies {
 ```
 
 A version requirement selects a published release, not the development branch you
-are viewing. `kotlinx-coroutines-core` is part of the public API and comes in
+are viewing. To try the branch, run `./gradlew publishToMavenLocal`, add
+`mavenLocal()` to the repositories and use the `VERSION_NAME` from
+`gradle.properties`. GitHub Packages carries the same versions as Maven Central;
+17.0.0 is only there. `kotlinx-coroutines-core` is part of the public API and comes in
 transitively.
 
 ## Android quick start
