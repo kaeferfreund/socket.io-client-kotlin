@@ -4,9 +4,6 @@ import java.time.DateTimeException
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneOffset
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.time.format.DateTimeParseException
 import java.util.Locale
 
 /** One cookie as `engine.io-client` keeps it: name, value and optional expiry. */
@@ -23,11 +20,6 @@ public class EngineCookie(
     override fun toString(): String = "EngineCookie(name=$name, value=***, expires=$expires)"
 
     public companion object {
-        private val EXPIRES_FORMATS =
-            listOf(
-                DateTimeFormatter.RFC_1123_DATE_TIME,
-                DateTimeFormatter.ofPattern("EEE, dd-MMM-yyyy HH:mm:ss zzz", Locale.US),
-            )
         private val DATE_DELIMITERS = Regex("[\\t\\x20-\\x2F;-@\\[-`{-~]+")
         private val TIME = Regex("(\\d{1,2}):(\\d{1,2}):(\\d{1,2})(?:\\D.*)?")
         private val DAY = Regex("(\\d{1,2})(?:\\D.*)?")
@@ -62,7 +54,7 @@ public class EngineCookie(
                 if (eq < 0) continue
                 val attribute = parts[j].substring(eq + 1).trim()
                 when (parts[j].substring(0, eq).trim().lowercase(Locale.ROOT)) {
-                    "expires" -> expires = parseExpires(attribute)
+                    "expires" -> expires = parseCookieDate(attribute)
 
                     "max-age" ->
                         attribute.toLongOrNull()?.let { maxAge ->
@@ -88,22 +80,11 @@ public class EngineCookie(
                 null
             }
 
-        private fun parseExpires(text: String): Instant? {
-            for (format in EXPIRES_FORMATS) {
-                try {
-                    return ZonedDateTime.parse(text, format).toInstant()
-                } catch (e: DateTimeParseException) {
-                    // try the next format
-                }
-            }
-            // `new Date(invalid)` never compares as expired in JavaScript.
-            return parseCookieDate(text)
-        }
-
         /**
-         * The cookie-date algorithm of RFC 6265 5.1.1, for the obsolete formats: `asctime()`
-         * (`Sun Nov  6 08:49:37 1994`) and two-digit years (`Sunday, 06-Nov-94 08:49:37 GMT`),
-         * where 70 to 99 mean 1970 to 1999. The time is UTC.
+         * The cookie-date algorithm of RFC 6265 5.1.1. Besides `Sun, 06 Nov 1994 08:49:37 GMT` it
+         * reads the obsolete formats: `asctime()` (`Sun Nov  6 08:49:37 1994`) and two-digit years
+         * (`Sunday, 06-Nov-94 08:49:37 GMT`), where 70 to 99 mean 1970 to 1999. The time is UTC.
+         * `null` for anything else, also for a date that does not exist: the cookie then has no expiry.
          */
         private fun parseCookieDate(text: String): Instant? {
             var time: List<Int>? = null

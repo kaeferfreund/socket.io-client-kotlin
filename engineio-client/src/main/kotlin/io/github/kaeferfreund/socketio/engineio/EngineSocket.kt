@@ -182,7 +182,7 @@ public class EngineSocket(
                 transport.events.on<TransportEvent.Drain, TransportEvent> { onDrain() },
                 transport.events.on<TransportEvent.Packet, TransportEvent> { onPacket(it.packet) },
                 transport.events.on<TransportEvent.Error, TransportEvent> { onError(it.error) },
-                transport.events.on<TransportEvent.Close, TransportEvent> { onClose(EngineCloseReason.TRANSPORT_CLOSE, it.details) },
+                transport.events.on<TransportEvent.Close, TransportEvent> { onTransportClose(it.details) },
             )
     }
 
@@ -416,8 +416,25 @@ public class EngineSocket(
         onClose(EngineCloseReason.TRANSPORT_CLOSE, CloseDetails("network connection lost"))
     }
 
+    private fun onTransportClose(details: CloseDetails?) {
+        if (readyState == EngineState.OPENING) {
+            // Closed instead of answered. JavaScript tries neither the next transport nor, after a
+            // remembered upgrade, the first one again.
+            priorWebsocketSuccess.set(false)
+            if (tryNextTransport()) return
+        }
+        onClose(EngineCloseReason.TRANSPORT_CLOSE, details)
+    }
+
     private fun onError(error: EngineIOException) {
         priorWebsocketSuccess.set(false)
+        if (tryNextTransport()) return
+        events.emit(EngineEvent.Error(error))
+        onClose(EngineCloseReason.TRANSPORT_ERROR, error)
+    }
+
+    /** With `tryAllTransports`: gives up the transport that failed to open and starts with the next one. */
+    private fun tryNextTransport(): Boolean {
         if (options.tryAllTransports && transportNames.size > 1 && readyState == EngineState.OPENING) {
             // JavaScript only drops the failed transport's listeners. It can already be open here
             // (a handshake this client rejects arrives on an open polling transport) and would
@@ -430,10 +447,9 @@ public class EngineSocket(
             // started with WebSocket: that one is then tried twice and the other never.
             transportNames.remove(attempted)
             open()
-            return
+            return true
         }
-        events.emit(EngineEvent.Error(error))
-        onClose(EngineCloseReason.TRANSPORT_ERROR, error)
+        return false
     }
 
     private fun onClose(

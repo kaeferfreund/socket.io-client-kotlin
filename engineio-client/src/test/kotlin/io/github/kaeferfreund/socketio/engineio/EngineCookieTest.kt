@@ -153,7 +153,16 @@ class EngineCookieTest {
         }
         assertEquals(Instant.EPOCH, EngineCookie.parse("a=b; expires=Thu, 01-Jan-70 00:00:00 GMT")!!.expires)
         assertEquals(Instant.parse("2069-01-01T00:00:00Z"), EngineCookie.parse("a=b; expires=Tue, 01-Jan-69 00:00:00 GMT")!!.expires)
-        for (invalid in listOf("soon", "", "Sun, 06 Nov 1994", "Sun, 31 Feb 1994 08:49:37 GMT x", "06 Nov 1994 25:00:00", "Nov 6 1500 08:49:37")) {
+        for (invalid in listOf(
+            "soon",
+            "",
+            "Sun, 06 Nov 1994",
+            "Sun, 31 Feb 1994 08:49:37 GMT x",
+            "06 Nov 1994 25:00:00",
+            "Fri, 31 Feb 2023 08:49:37 GMT",
+            "Thu, 06 Nov 1500 08:49:37 GMT",
+            "Nov 6 1500 08:49:37",
+        )) {
             assertEquals(null, EngineCookie.parse("a=b; Expires=$invalid")!!.expires, invalid)
         }
     }
